@@ -1,4 +1,4 @@
-"""Command line: mcw run | score | compare | list-versions | list-runs | list-briefs | stats | failures | list-findings | list-drafts | show.
+"""Command line: mcw run | score | compare | list-versions | list-runs | list-briefs | stats | failures | list-findings | list-drafts | show | facts.
 
 ``mcw list-briefs`` inventories Brief files in a directory (default ``briefs/``).
 It validates each file with the existing schema loader. It does not call a
@@ -28,6 +28,11 @@ stored dimension scores, checklist findings, and approval. It reads saved
 artifacts only. It does not call a model, recompute the rubric, or re-run
 risk rules. The numbers are stored offline content scores, not conversion
 rates.
+
+``mcw facts`` inventories the stored extract fact sheet (``extracted.json``)
+for that same selection. It reads saved artifacts only. It does not call a
+model, re-run extract, load the Brief file, or recompute the rubric. The rows
+are not a re-extract, not an offline content score, and not a conversion rate.
 """
 
 from __future__ import annotations
@@ -52,6 +57,7 @@ from mcw.scoring.rubric import DIMENSIONS, OFFLINE_SCORE_NOTE, score_text
 from mcw.stages.extract import extract
 from mcw.store import (
     inventory_drafts,
+    inventory_facts,
     inventory_failures,
     inventory_findings,
     list_saved_runs,
@@ -194,6 +200,19 @@ def build_parser() -> argparse.ArgumentParser:
     show.add_argument("--out", default=".mcw")
     show.add_argument("--json", action="store_true", dest="as_json")
     show.set_defaults(handler=cmd_show)
+
+    facts_help = (
+        "列出已保存的 extracted.json 事实清单。"
+        "只读存档，不调用模型，不重新抽取，也不是转化率。"
+    )
+    facts = sub.add_parser("facts", help=facts_help, description=facts_help)
+    facts.add_argument("run", nargs="?", default=None, help="只看这一次运行；默认扫描全部")
+    facts.add_argument("--version", default=None, help="配合 run id，默认该运行的最新版")
+    facts.add_argument("--channel", default=None, help="按渠道 id、中文名或别名过滤")
+    facts.add_argument("--brief", dest="brief_id", default=None, help="按 Brief.id 精确过滤")
+    facts.add_argument("--out", default=".mcw")
+    facts.add_argument("--json", action="store_true", dest="as_json")
+    facts.set_defaults(handler=cmd_facts)
     return parser
 
 
@@ -535,6 +554,74 @@ def cmd_show(args: argparse.Namespace) -> int:
     print("by_variant: " + _format_breakdown(payload["by_variant"], "variant"))
     print(f"note: {payload['note']}")
     return 0
+
+
+def cmd_facts(args: argparse.Namespace) -> int:
+    payload = inventory_facts(
+        Path(args.out),
+        run_id=args.run,
+        version=args.version,
+        channel=args.channel,
+        brief=args.brief_id,
+    )
+    if args.as_json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    for name in payload["skipped"]:
+        print(f"跳过无效运行目录: {name}", file=sys.stderr)
+    if not payload["facts"]:
+        print("没有事实清单")
+    else:
+        for item in payload["facts"]:
+            _print_fact_sheet(item)
+    print(
+        "facts runs={n} listed={listed} with_facts={with_facts} without_facts={without}".format(
+            n=payload["n"],
+            listed=payload["n_listed"],
+            with_facts=payload["n_with_facts"],
+            without=payload["n_without_facts"],
+        )
+    )
+    print("by_brief: " + _format_breakdown(payload["by_brief"], "brief_id"))
+    print("by_channel: " + _format_breakdown(payload["by_channel"], "channel"))
+    print(f"note: {payload['note']}")
+    return 0
+
+
+def _print_fact_sheet(item: dict) -> None:
+    print(_format_fact_header(item))
+    lines = item.get("fact_lines")
+    if not isinstance(lines, list) or not lines:
+        print("没有事实行")
+        return
+    for line in lines:
+        if isinstance(line, str):
+            print(line)
+
+
+def _format_fact_header(item: dict) -> str:
+    parts = [
+        _cell(item.get("run_id")),
+        _cell(item.get("brief_id")),
+        _cell(item.get("version")),
+        _cell(item.get("channel_label")),
+        _cell(item.get("product_name")),
+    ]
+    extractor = item.get("extractor")
+    if isinstance(extractor, str) and extractor.strip():
+        parts.append(f"extractor {extractor}")
+    parts.append(f"selling {_count_cell(item.get('n_selling_points'))}")
+    parts.append(f"must_include {_count_cell(item.get('n_must_include'))}")
+    parts.append(f"must_avoid {_count_cell(item.get('n_must_avoid'))}")
+    parts.append(f"forbidden {_count_cell(item.get('n_forbidden_claims'))}")
+    parts.append(f"facts {_count_cell(item.get('n_fact_lines'))}")
+    return " | ".join(parts)
+
+
+def _count_cell(value: object) -> str:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return "—"
+    return str(value)
 
 
 def _format_draft_row(item: dict) -> str:

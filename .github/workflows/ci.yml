@@ -39,6 +39,8 @@ jobs:
           python -m mcw list-drafts --out .mcw --json > /tmp/mcw-list-drafts.json
           python -m mcw show --out .mcw | tee /tmp/mcw-show.txt
           python -m mcw show --out .mcw --json > /tmp/mcw-show.json
+          python -m mcw facts --out .mcw | tee /tmp/mcw-facts.txt
+          python -m mcw facts --out .mcw --json > /tmp/mcw-facts.json
           python - <<'PY'
           import json
           from pathlib import Path
@@ -161,5 +163,41 @@ jobs:
           assert [row["version"] for row in shown] == ["v2", "v2", "v2"]
           assert [row["text"] for row in shown] == [item["text"] for item in stored_drafts["drafts"]]
           assert sum(1 for row in shown if row["recommended"]) == 1
+          extracted = json.loads((root / "versions" / "v2" / "extracted.json").read_text(encoding="utf-8"))
+          facts_text = Path("/tmp/mcw-facts.txt").read_text(encoding="utf-8")
+          assert "ci-sunscreen" in facts_text
+          assert "事实清单" in facts_text
+          assert "转化率" in facts_text
+          assert "不是重新抽取" in facts_text
+          assert extracted["product_name"] in facts_text
+          for line in extracted["fact_lines"]:
+              assert line in facts_text
+          facts_payload = json.loads(Path("/tmp/mcw-facts.json").read_text(encoding="utf-8"))
+          assert facts_payload["kind"] == "stored_facts"
+          assert facts_payload["not_business_conversion"] is True
+          assert facts_payload["n"] == 1
+          assert facts_payload["n_with_facts"] == 1
+          assert facts_payload["n_without_facts"] == 0
+          assert facts_payload["n_listed"] == 1
+          assert "事实清单" in facts_payload["note"]
+          assert "转化率" in facts_payload["note"]
+          assert "不是重新抽取" in facts_payload["note"]
+          fact_rows = facts_payload["facts"]
+          assert len(fact_rows) == 1
+          fact = fact_rows[0]
+          assert fact["run_id"] == "ci-sunscreen"
+          assert fact["version"] == "v2"
+          assert fact["brief_id"] == extracted["brief_id"]
+          assert fact["product_name"] == extracted["product_name"]
+          assert fact["title"] == extracted["title"]
+          assert fact["locale"] == extracted["locale"]
+          assert fact["extractor"] == extracted["extractor"]
+          assert fact["fact_lines"] == extracted["fact_lines"]
+          assert fact["selling_points"] == extracted["selling_points"]
+          assert fact["must_include"] == extracted["must_include"]
+          assert fact["must_avoid"] == extracted["must_avoid"]
+          assert fact["forbidden_claims"] == extracted["forbidden_claims"]
+          assert fact["n_fact_lines"] == len(extracted["fact_lines"])
+          assert fact["n_selling_points"] == len(extracted["selling_points"])
           print("ci demo ok", len(drafts["drafts"]))
           PY

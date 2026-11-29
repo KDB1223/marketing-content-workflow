@@ -152,6 +152,7 @@ python3 -m mcw failures
 python3 -m mcw list-findings
 python3 -m mcw list-drafts
 python3 -m mcw show
+python3 -m mcw facts
 python3 -m mcw compare lab-card --left v1 --right v2
 ```
 
@@ -172,6 +173,8 @@ python3 -m mcw compare lab-card --left v1 --right v2
 `mcw list-drafts` 回答的是文案本身：选中版本里保存了哪些变体。它仍是只读，先读 `manifest.json` 和 `versions.json`，再读该版本的 `drafts.json`，按文件顺序列出每一份草稿，不限于 `best_draft_id`。`scores.json` 和 `checklist.json` 能读到时，按草稿 id 拼上已保存的离线分、清单是否通过，以及高风险条数。这两个文件缺失或读不出来时，草稿行还在，对应字段留空。`drafts.json` 没有可用列表时，改用 `scores.json` 里的草稿列表，再退到版本索引上的 `variant_scores`。它不调用模型，不重算量表，也不重跑风险规则。默认仍是每条运行的最新版本。`mcw list-drafts <run> [--version v1]` 只看这一条。`--draft`、`--variant`、`--brief`、`--channel` 同时生效。`--channel` 接受规范渠道 id、中文渠道名或 `CHANNEL_ALIASES` 里的别名（例如 `xhs`）；旧索引没有渠道时是 `unknown`，只匹配 `unknown`。没有命中，或版本里本来就没有文案，都打印 `没有文案`，退出码仍是 0。有文案和没有文案的运行数在过滤之前就算好。这些数字是已保存的离线内容分，不是投放转化率。
 
 跑完 Mock 之后，`mcw show lab-sunscreen` 打印已经保存的正文，并带上已保存的维度分、清单发现和确认状态。它只读 `drafts.json` 里的 text，不调用模型，不重算量表，也不重跑风险规则。没有正文的回退行会留空，不会编一句文案。这些分数仍是离线内容分，不是投放转化率。
+
+`mcw facts` 回答的是提取阶段：生成器当时拿到的事实清单是什么。它仍是只读，先读 `manifest.json` 和 `versions.json`，再读该版本的 `extracted.json`，不调用模型，不重新跑 `extract()`，也不去读 `briefs/` 里的原文。文件缺失或不是对象时，这次运行记为没有事实清单，不会现编一行。默认仍是每条运行的最新版本。`mcw facts <run> [--version v1]` 只看这一条。`--brief`、`--channel` 同时生效。`--brief` 精确匹配索引上的 Brief id；`--channel` 接受规范渠道 id、中文渠道名或 `CHANNEL_ALIASES` 里的别名（例如 `xhs`）；旧索引没有渠道时是 `unknown`，只匹配 `unknown`。没有命中，或版本里本来就没有可用的 `extracted.json`，都打印 `没有事实清单`，退出码仍是 0。有事实清单和没有事实清单的运行数在过滤之前就算好。这些行是已保存的事实清单，不是重新抽取，不是离线内容分，也不是投放转化率。
 
 对照 Markdown 含审阅备注、推荐变体各维加减分、按变体的 unified diff，以及消除或新出现的检查项。开头重复离线分说明，避免把 `+0` 读成「转化没变」或把 `-6` 读成「少卖了 6%」。
 
