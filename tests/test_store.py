@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import json
 from pathlib import Path
 
@@ -8,8 +9,10 @@ import pytest
 from mcw.errors import MCWError
 from mcw.scoring.rubric import DIMENSIONS, OFFLINE_SCORE_NOTE
 from mcw.store import (
+    FACTS_INVENTORY_NOTE,
     FINDINGS_INVENTORY_NOTE,
     inventory_drafts,
+    inventory_facts,
     inventory_failures,
     inventory_findings,
     list_saved_runs,
@@ -2571,3 +2574,568 @@ def _stored_score(
 
 def _dimension_scores(scores: dict[str, object]) -> dict[str, dict[str, object]]:
     return {key: {"label": label, "score": scores[key]} for key, label in DIMENSIONS if key in scores}
+
+
+_FACT_ROW_KEYS = [
+    "run_id",
+    "version",
+    "brief_id",
+    "channel",
+    "channel_label",
+    "title",
+    "locale",
+    "product_name",
+    "category",
+    "audience_segment",
+    "tone",
+    "channel_format",
+    "max_chars",
+    "conversion_goal",
+    "cta",
+    "extractor",
+    "selling_points",
+    "pain_points",
+    "claims_allowed",
+    "disclaimers",
+    "required_elements",
+    "must_include",
+    "must_avoid",
+    "forbidden_claims",
+    "regulatory_notes",
+    "fact_lines",
+    "n_selling_points",
+    "n_pain_points",
+    "n_claims_allowed",
+    "n_disclaimers",
+    "n_required_elements",
+    "n_must_include",
+    "n_must_avoid",
+    "n_forbidden_claims",
+    "n_regulatory_notes",
+    "n_fact_lines",
+]
+
+
+def _forbid_facts_recompute(*_args: object, **_kwargs: object) -> None:
+    raise AssertionError("facts must not re-run extract or score")
+
+
+def _patch_facts_boundaries(monkeypatch: pytest.MonkeyPatch) -> None:
+    extract_module = importlib.import_module("mcw.stages.extract")
+    monkeypatch.setattr(extract_module, "extract", _forbid_facts_recompute)
+    monkeypatch.setattr("mcw.pipeline.extract", _forbid_facts_recompute)
+    monkeypatch.setattr("mcw.models.ExtractedFacts.from_dict", _forbid_facts_recompute)
+    monkeypatch.setattr("mcw.scoring.rubric.score_text", _forbid_facts_recompute)
+    monkeypatch.setattr("mcw.store.score_text_card", _forbid_facts_recompute)
+    monkeypatch.setattr("mcw.risk.rules.run_rules", _forbid_facts_recompute)
+    monkeypatch.setattr("urllib.request.urlopen", _forbid_facts_recompute)
+
+
+def test_inventory_facts_empty(tmp_path: Path) -> None:
+    payload = inventory_facts(tmp_path / "missing")
+    assert payload["facts"] == []
+    assert payload["skipped"] == []
+    assert payload["n"] == 0
+    assert payload["n_with_facts"] == 0
+    assert payload["n_without_facts"] == 0
+    assert payload["n_listed"] == 0
+    assert payload["by_brief"] == []
+    assert payload["by_channel"] == []
+    assert payload["filters"] == {
+        "run": None,
+        "version": None,
+        "channel": None,
+        "brief": None,
+    }
+    assert list(payload) == [
+        "kind",
+        "n",
+        "n_with_facts",
+        "n_without_facts",
+        "n_listed",
+        "by_brief",
+        "by_channel",
+        "filters",
+        "skipped",
+        "facts",
+        "note",
+        "not_business_conversion",
+    ]
+    assert payload["kind"] == "stored_facts"
+    assert payload["note"] == FACTS_INVENTORY_NOTE
+    assert "事实清单" in payload["note"]
+    assert "不是重新抽取" in payload["note"]
+    assert "转化率" in payload["note"]
+    assert payload["not_business_conversion"] is True
+
+
+def test_inventory_facts_lists_stored_sheets_and_keeps_counts_under_filters(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_facts_boundaries(monkeypatch)
+
+    out = tmp_path / "out"
+    _save(
+        out,
+        "zzz",
+        "coffee-wechat",
+        [
+            _version(
+                "v1",
+                created_at="2024-01-01T00:00:00+00:00",
+                channel="wechat",
+                channel_label="微信公众号",
+            ),
+            _version(
+                "v2",
+                created_at="2024-01-02T00:00:00+00:00",
+                channel="wechat",
+                channel_label="微信公众号",
+            ),
+        ],
+        channel="wechat",
+        channel_label="微信公众号",
+    )
+    _version_artifact(
+        out,
+        "zzz",
+        "v1",
+        "extracted.json",
+        {"product_name": "旧咖啡", "fact_lines": ["旧事实"], "extractor": "old"},
+    )
+    _version_artifact(
+        out,
+        "zzz",
+        "v2",
+        "extracted.json",
+        {
+            "brief_id": "stored-coffee",
+            "title": "冷萃标题",
+            "locale": "zh-CN",
+            "product_name": "冷萃咖啡",
+            "category": "饮品",
+            "audience_segment": "办公室",
+            "tone": "克制",
+            "channel": "douyin",
+            "channel_label": "抖音",
+            "channel_format": "图文",
+            "max_chars": 800,
+            "conversion_goal": "点击菜单",
+            "cta": "看菜单",
+            "extractor": "deterministic-v1",
+            "selling_points": ["低酸", 2, "冷萃 12 小时"],
+            "pain_points": ["怕苦"],
+            "claims_allowed": ["低酸"],
+            "disclaimers": ["风味因批次而异"],
+            "required_elements": ["标题"],
+            "must_include": ["低酸"],
+            "must_avoid": ["治失眠"],
+            "forbidden_claims": ["治疗", None],
+            "regulatory_notes": ["食品广告"],
+            "fact_lines": ["产品：冷萃咖啡", "卖点1：低酸", "必须出现：低酸"],
+        },
+    )
+    _write(
+        out / "runs" / "zzz" / "extracted.json",
+        {"product_name": "根目录产品", "fact_lines": ["根目录事实"], "brief_id": "root-only"},
+    )
+    _save(
+        out,
+        "quiet",
+        "kidsnack-ecommerce",
+        [_version("v1", created_at="2024-03-01T00:00:00+00:00", channel="ecommerce", channel_label="电商详情")],
+        channel="ecommerce",
+        channel_label="电商详情",
+    )
+    _save(
+        out,
+        "part",
+        "creditcard-official",
+        [_version("v1", created_at="2024-04-01T00:00:00+00:00")],
+    )
+    _version_artifact(
+        out,
+        "part",
+        "v1",
+        "extracted.json",
+        {
+            "brief_id": "",
+            "title": "部分标题",
+            "locale": 1,
+            "product_name": "澄光防晒乳",
+            "category": None,
+            "audience_segment": "  ",
+            "tone": "",
+            "channel": "douyin",
+            "channel_label": "抖音",
+            "channel_format": ["图文"],
+            "max_chars": True,
+            "conversion_goal": "下单",
+            "cta": None,
+            "extractor": "hand",
+            "selling_points": ["轻薄", 2, None, "SPF50+"],
+            "pain_points": "怕晒",
+            "claims_allowed": ["SPF50+", ""],
+            "disclaimers": [],
+            "required_elements": None,
+            "must_include": ["声明"],
+            "must_avoid": [1],
+            "forbidden_claims": "医疗",
+            "regulatory_notes": ["化妆品", False],
+            "fact_lines": ["产品：澄光防晒乳", {"x": 1}, "卖点1：轻薄"],
+            "extra_ignored": "nope",
+        },
+    )
+    _save(
+        out,
+        "aaa",
+        "sunscreen-xhs",
+        [
+            _version(
+                "v1",
+                created_at="2024-05-01T00:00:00+00:00",
+                channel="xiaohongshu",
+                channel_label="小红书",
+            )
+        ],
+        channel="xiaohongshu",
+        channel_label="小红书",
+    )
+    _version_artifact(
+        out,
+        "aaa",
+        "v1",
+        "extracted.json",
+        {
+            "title": "防晒标题",
+            "locale": "zh-CN",
+            "product_name": "澄光防晒乳",
+            "category": "护肤",
+            "audience_segment": "通勤",
+            "tone": "种草",
+            "channel_format": "笔记",
+            "max_chars": 500,
+            "conversion_goal": "评论",
+            "cta": "扣防晒",
+            "extractor": "deterministic-v1",
+            "selling_points": ["SPF50+"],
+            "pain_points": [],
+            "claims_allowed": [],
+            "disclaimers": ["因人而异"],
+            "required_elements": ["标题"],
+            "must_include": ["SPF50+"],
+            "must_avoid": [],
+            "forbidden_claims": ["医疗级美白"],
+            "regulatory_notes": [],
+            "fact_lines": ["产品：澄光防晒乳"],
+        },
+    )
+    (out / "runs" / "empty-junk").mkdir(parents=True)
+
+    before = _tree(out)
+    payload = inventory_facts(out)
+    assert _tree(out) == before
+    assert payload["skipped"] == list_saved_runs(out)["skipped"] == ["empty-junk"]
+    assert payload["n"] == 4
+    assert payload["n_with_facts"] == 3
+    assert payload["n_without_facts"] == 1
+    assert payload["n_listed"] == 3
+    assert [row["run_id"] for row in payload["facts"]] == ["zzz", "part", "aaa"]
+    assert [row["version"] for row in payload["facts"]] == ["v2", "v1", "v1"]
+    assert list(payload["facts"][0]) == _FACT_ROW_KEYS
+    coffee = payload["facts"][0]
+    assert coffee["brief_id"] == "stored-coffee"
+    assert coffee["channel"] == "wechat"
+    assert coffee["channel_label"] == "微信公众号"
+    assert coffee["title"] == "冷萃标题"
+    assert coffee["locale"] == "zh-CN"
+    assert coffee["product_name"] == "冷萃咖啡"
+    assert coffee["category"] == "饮品"
+    assert coffee["audience_segment"] == "办公室"
+    assert coffee["tone"] == "克制"
+    assert coffee["channel_format"] == "图文"
+    assert coffee["max_chars"] == 800
+    assert coffee["conversion_goal"] == "点击菜单"
+    assert coffee["cta"] == "看菜单"
+    assert coffee["extractor"] == "deterministic-v1"
+    assert coffee["selling_points"] == ["低酸", "冷萃 12 小时"]
+    assert coffee["pain_points"] == ["怕苦"]
+    assert coffee["claims_allowed"] == ["低酸"]
+    assert coffee["disclaimers"] == ["风味因批次而异"]
+    assert coffee["required_elements"] == ["标题"]
+    assert coffee["must_include"] == ["低酸"]
+    assert coffee["must_avoid"] == ["治失眠"]
+    assert coffee["forbidden_claims"] == ["治疗"]
+    assert coffee["regulatory_notes"] == ["食品广告"]
+    assert coffee["fact_lines"] == ["产品：冷萃咖啡", "卖点1：低酸", "必须出现：低酸"]
+    assert coffee["n_selling_points"] == 2
+    assert coffee["n_pain_points"] == 1
+    assert coffee["n_claims_allowed"] == 1
+    assert coffee["n_disclaimers"] == 1
+    assert coffee["n_required_elements"] == 1
+    assert coffee["n_must_include"] == 1
+    assert coffee["n_must_avoid"] == 1
+    assert coffee["n_forbidden_claims"] == 1
+    assert coffee["n_regulatory_notes"] == 1
+    assert coffee["n_fact_lines"] == 3
+    partial = payload["facts"][1]
+    assert list(partial) == _FACT_ROW_KEYS
+    assert partial["brief_id"] == "creditcard-official"
+    assert partial["channel"] == "unknown"
+    assert partial["channel_label"] == "unknown"
+    assert partial["title"] == "部分标题"
+    assert partial["locale"] is None
+    assert partial["product_name"] == "澄光防晒乳"
+    assert partial["category"] is None
+    assert partial["audience_segment"] == "  "
+    assert partial["tone"] == ""
+    assert partial["channel_format"] is None
+    assert partial["max_chars"] is None
+    assert partial["conversion_goal"] == "下单"
+    assert partial["cta"] is None
+    assert partial["extractor"] == "hand"
+    assert partial["selling_points"] == ["轻薄", "SPF50+"]
+    assert partial["pain_points"] == []
+    assert partial["claims_allowed"] == ["SPF50+", ""]
+    assert partial["disclaimers"] == []
+    assert partial["required_elements"] == []
+    assert partial["must_include"] == ["声明"]
+    assert partial["must_avoid"] == []
+    assert partial["forbidden_claims"] == []
+    assert partial["regulatory_notes"] == ["化妆品"]
+    assert partial["fact_lines"] == ["产品：澄光防晒乳", "卖点1：轻薄"]
+    assert partial["n_selling_points"] == 2
+    assert partial["n_must_include"] == 1
+    assert partial["n_must_avoid"] == 0
+    assert partial["n_forbidden_claims"] == 0
+    assert partial["n_fact_lines"] == 2
+    assert partial["n_claims_allowed"] == 2
+    assert "extra_ignored" not in partial
+    sunscreen = payload["facts"][2]
+    assert sunscreen["brief_id"] == "sunscreen-xhs"
+    assert sunscreen["channel"] == "xiaohongshu"
+    assert sunscreen["max_chars"] == 500
+    assert sunscreen["fact_lines"] == ["产品：澄光防晒乳"]
+    dumped = json.dumps(payload["facts"], ensure_ascii=False)
+    assert "旧事实" not in dumped
+    assert "根目录事实" not in dumped
+    assert "root-only" not in dumped
+    assert "douyin" not in dumped
+    assert payload["by_brief"] == [
+        {"brief_id": "creditcard-official", "count": 1},
+        {"brief_id": "stored-coffee", "count": 1},
+        {"brief_id": "sunscreen-xhs", "count": 1},
+    ]
+    assert payload["by_channel"] == [
+        {"channel": "unknown", "count": 1},
+        {"channel": "wechat", "count": 1},
+        {"channel": "xiaohongshu", "count": 1},
+    ]
+    assert payload["note"] == FACTS_INVENTORY_NOTE
+    assert payload["not_business_conversion"] is True
+
+    filtered = inventory_facts(out, channel="xhs", brief="sunscreen-xhs")
+    assert [row["run_id"] for row in filtered["facts"]] == ["aaa"]
+    assert filtered["n"] == 4
+    assert filtered["n_with_facts"] == 3
+    assert filtered["n_without_facts"] == 1
+    assert filtered["n_listed"] == 1
+    assert filtered["filters"]["channel"] == "xhs"
+    assert filtered["filters"]["brief"] == "sunscreen-xhs"
+    assert filtered["by_brief"] == [{"brief_id": "sunscreen-xhs", "count": 1}]
+
+    missed = inventory_facts(out, brief="stored-coffee")
+    assert missed["facts"] == []
+    assert missed["n_listed"] == 0
+    assert missed["n_with_facts"] == 3
+    assert missed["by_brief"] == []
+
+    indexed = inventory_facts(out, brief="coffee-wechat")
+    assert [row["run_id"] for row in indexed["facts"]] == ["zzz"]
+    assert indexed["facts"][0]["brief_id"] == "stored-coffee"
+
+    for channel in ("xhs", "小红书", "xiaohongshu", " XHS "):
+        matched = inventory_facts(out, channel=channel)
+        assert [row["run_id"] for row in matched["facts"]] == ["aaa"]
+        assert matched["n_with_facts"] == 3
+    unknown = inventory_facts(out, channel="unknown")
+    assert [row["run_id"] for row in unknown["facts"]] == ["part"]
+    assert unknown["n"] == 4
+    assert unknown["n_with_facts"] == 3
+
+    older = inventory_facts(out, run_id="zzz", version="v1")
+    assert older["n"] == 1
+    assert older["n_with_facts"] == 1
+    assert older["skipped"] == []
+    assert older["facts"][0]["version"] == "v1"
+    assert older["facts"][0]["product_name"] == "旧咖啡"
+    assert older["facts"][0]["fact_lines"] == ["旧事实"]
+    assert older["facts"][0]["brief_id"] == "coffee-wechat"
+    assert older["filters"]["version"] == "v1"
+    latest = inventory_facts(out, run_id="zzz")
+    assert latest["facts"][0]["product_name"] == "冷萃咖啡"
+    assert latest["facts"][0]["version"] == "v2"
+    assert "旧事实" not in json.dumps(latest["facts"], ensure_ascii=False)
+
+
+def test_inventory_facts_missing_or_invalid_extracted_json(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_facts_boundaries(monkeypatch)
+
+    out = tmp_path / "out"
+    _save(out, "missing", "sunscreen-xhs", [_version("v1", created_at="2024-01-01T00:00:00+00:00")])
+    _save(out, "broken", "sunscreen-xhs", [_version("v1", created_at="2024-01-02T00:00:00+00:00")])
+    broken = out / "runs" / "broken" / "versions" / "v1"
+    broken.mkdir(parents=True)
+    (broken / "extracted.json").write_text("{", encoding="utf-8")
+    _save(out, "array", "sunscreen-xhs", [_version("v1", created_at="2024-01-03T00:00:00+00:00")])
+    array = out / "runs" / "array" / "versions" / "v1"
+    array.mkdir(parents=True)
+    (array / "extracted.json").write_text("[]\n", encoding="utf-8")
+    _save(out, "nullish", "sunscreen-xhs", [_version("v1", created_at="2024-01-04T00:00:00+00:00")])
+    nullish = out / "runs" / "nullish" / "versions" / "v1"
+    nullish.mkdir(parents=True)
+    (nullish / "extracted.json").write_text("null\n", encoding="utf-8")
+    _save(out, "text", "sunscreen-xhs", [_version("v1", created_at="2024-01-05T00:00:00+00:00")])
+    text = out / "runs" / "text" / "versions" / "v1"
+    text.mkdir(parents=True)
+    (text / "extracted.json").write_text('"hello"\n', encoding="utf-8")
+    _save(out, "root-only", "coffee-wechat", [_version("v1", created_at="2024-01-06T00:00:00+00:00")])
+    _write(
+        out / "runs" / "root-only" / "extracted.json",
+        {"product_name": "只在根目录", "fact_lines": ["根目录事实"]},
+    )
+    _save(
+        out,
+        "blank",
+        "blank-brief",
+        [_version("v1", created_at="2024-01-07T00:00:00+00:00", channel="douyin", channel_label="抖音")],
+        channel="douyin",
+        channel_label="抖音",
+    )
+    _version_artifact(out, "blank", "v1", "extracted.json", {})
+    _save(
+        out,
+        "floaty",
+        "float-brief",
+        [_version("v1", created_at="2024-01-08T00:00:00+00:00", channel="wechat", channel_label="微信公众号")],
+        channel="wechat",
+        channel_label="微信公众号",
+    )
+    _version_artifact(
+        out,
+        "floaty",
+        "v1",
+        "extracted.json",
+        {"brief_id": " ", "max_chars": 80.0, "fact_lines": ["一条", 2], "product_name": "浮点"},
+    )
+
+    payload = inventory_facts(out)
+    assert payload["n"] == 8
+    assert payload["n_with_facts"] == 2
+    assert payload["n_without_facts"] == 6
+    assert payload["n_listed"] == 2
+    assert [row["run_id"] for row in payload["facts"]] == ["blank", "floaty"]
+    blank = payload["facts"][0]
+    assert blank["brief_id"] == "blank-brief"
+    assert blank["product_name"] is None
+    assert blank["extractor"] is None
+    assert blank["max_chars"] is None
+    assert blank["fact_lines"] == []
+    assert blank["selling_points"] == []
+    assert blank["n_fact_lines"] == 0
+    assert blank["n_selling_points"] == 0
+    floaty = payload["facts"][1]
+    assert floaty["brief_id"] == " "
+    assert floaty["max_chars"] is None
+    assert floaty["product_name"] == "浮点"
+    assert floaty["fact_lines"] == ["一条"]
+    assert floaty["n_fact_lines"] == 1
+    assert "只在根目录" not in json.dumps(payload["facts"], ensure_ascii=False)
+    assert "根目录事实" not in json.dumps(payload["facts"], ensure_ascii=False)
+    indexed = inventory_facts(out, brief="float-brief")
+    assert [row["run_id"] for row in indexed["facts"]] == ["floaty"]
+    assert inventory_facts(out, brief=" ")["facts"] == []
+
+
+def test_inventory_facts_channel_fallback_and_version_tie(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    _save(
+        out,
+        "from-manifest",
+        "fitness-douyin",
+        [_version("v1", created_at="2024-01-01T00:00:00+00:00")],
+        channel="douyin",
+        channel_label="抖音",
+    )
+    _version_artifact(
+        out,
+        "from-manifest",
+        "v1",
+        "extracted.json",
+        {"product_name": "弹力带", "fact_lines": ["产品：弹力带"], "extractor": "deterministic-v1"},
+    )
+    _save(
+        out,
+        "tie",
+        "sunscreen-xhs",
+        [
+            _version(
+                "v2",
+                created_at="2024-02-01T00:00:00+00:00",
+                channel="wechat",
+                channel_label="微信公众号",
+            ),
+            _version(
+                "v2",
+                created_at="2024-03-01T00:00:00+00:00",
+                channel="xiaohongshu",
+                channel_label="小红书",
+            ),
+        ],
+        channel="wechat",
+        channel_label="微信公众号",
+    )
+    _version_artifact(
+        out,
+        "tie",
+        "v2",
+        "extracted.json",
+        {"product_name": "澄光防晒乳", "fact_lines": ["产品：澄光防晒乳"]},
+    )
+    fallback = inventory_facts(out, run_id="from-manifest")
+    assert fallback["facts"][0]["channel"] == "douyin"
+    assert fallback["facts"][0]["channel_label"] == "抖音"
+    assert inventory_facts(out, channel="抖音")["n_listed"] == 1
+    assert inventory_facts(out, channel="unknown", run_id="from-manifest")["facts"] == []
+
+    tied = inventory_facts(out, run_id="tie")
+    assert tied["facts"][0]["channel"] == "xiaohongshu"
+    assert tied["facts"][0]["channel_label"] == "小红书"
+    assert tied["facts"][0]["version"] == "v2"
+    scanned = inventory_facts(out)
+    tie_rows = [row for row in scanned["facts"] if row["run_id"] == "tie"]
+    assert tie_rows[0]["channel"] == "xiaohongshu"
+    assert tie_rows[0]["channel_label"] == "小红书"
+
+
+def test_inventory_facts_named_run_errors(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    _save(out, "sun", "sunscreen-xhs", [_version("v1", created_at="2024-01-01T00:00:00+00:00")])
+    with pytest.raises(MCWError, match="找不到运行"):
+        inventory_facts(out, run_id="missing")
+    with pytest.raises(MCWError, match="版本索引里没有 v9"):
+        inventory_facts(out, run_id="sun", version="v9")
+    with pytest.raises(MCWError, match="版本号不合法"):
+        inventory_facts(out, run_id="sun", version="latest")
+    with pytest.raises(MCWError, match="--version 需要同时提供 run id"):
+        inventory_facts(out, version="v1")
+    payload = inventory_facts(out, run_id="sun")
+    assert payload["n"] == 1
+    assert payload["n_with_facts"] == 0
+    assert payload["n_without_facts"] == 1
+    assert payload["facts"] == []
+    assert payload["skipped"] == []

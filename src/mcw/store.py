@@ -22,6 +22,10 @@ FINDINGS_INVENTORY_NOTE = (
     "这些行来自已保存的 checklist.json，列出已经记下的清单发现。"
     "它不是真实投放转化率，也不能代替 A/B 实验或业务结果。"
 )
+FACTS_INVENTORY_NOTE = (
+    "这些行来自已保存的 extracted.json，列出生成器当时可以使用的事实清单。"
+    "它不是重新抽取，也不是离线内容分或真实投放转化率，也不能代替 A/B 实验或业务结果。"
+)
 
 LATEST_FILES = (
     "brief.json",
@@ -409,6 +413,72 @@ def show_drafts(
     }
 
 
+def inventory_facts(
+    out: Path,
+    run_id: str | None = None,
+    version: str | None = None,
+    *,
+    channel: str | None = None,
+    brief: str | None = None,
+) -> dict[str, Any]:
+    """Inventory stored extract fact sheets for the selected versions.
+
+    Reads manifest.json and versions.json first, using the same latest-version
+    rule as list_saved_runs. Then reads that version's extracted.json. A
+    missing file, an unreadable file, or a root that is not a JSON object
+    keeps the source in the loaded set and adds no row. Present fields are
+    copied only when they have the expected type; list fields keep strings
+    and drop anything else. ``brief_id`` on a row prefers a non-empty string
+    in the extract, then the index Brief id. ``--brief`` still matches the
+    index Brief id, the same field list-drafts uses. ``channel`` matches a
+    canonical id, the Chinese label, or CHANNEL_ALIASES. An index without a
+    channel is ``unknown`` and only matches that text. Loaded-run counts are
+    taken before filters. ``n_listed`` and the breakdowns count only the
+    remaining rows. This does not call extract(), load a Brief file, call a
+    model, recompute the rubric, re-run risk rules, or write files. The rows
+    are the stored fact sheet, not a re-extract and not a conversion rate.
+    """
+    if version is not None and run_id is None:
+        raise MCWError("--version 需要同时提供 run id")
+    if run_id is not None:
+        selected = [_draft_source(out, run_id, version)]
+        skipped: list[str] = []
+    else:
+        inventory = list_saved_runs(out)
+        selected = [_draft_source_from_row(out, row) for row in inventory["runs"]]
+        skipped = list(inventory["skipped"])
+    loaded: list[tuple[dict[str, Any], dict[str, Any] | None]] = []
+    for source in selected:
+        loaded.append((source, _read_stored_facts(out, source)))
+    listed: list[dict[str, Any]] = []
+    for source, facts in loaded:
+        if facts is None:
+            continue
+        if not _finding_source_matches(source, channel=channel, brief=brief):
+            continue
+        listed.append(facts)
+    n_with = sum(1 for _source, facts in loaded if facts is not None)
+    return {
+        "kind": "stored_facts",
+        "n": len(loaded),
+        "n_with_facts": n_with,
+        "n_without_facts": len(loaded) - n_with,
+        "n_listed": len(listed),
+        "by_brief": _ranked_named_counts([_bucket_name(row.get("brief_id")) for row in listed], "brief_id"),
+        "by_channel": _ranked_named_counts([_bucket_name(row.get("channel")) for row in listed], "channel"),
+        "filters": {
+            "run": run_id,
+            "version": version,
+            "channel": channel,
+            "brief": brief,
+        },
+        "skipped": skipped,
+        "facts": listed,
+        "note": FACTS_INVENTORY_NOTE,
+        "not_business_conversion": True,
+    }
+
+
 def _finding_source_from_row(row: dict[str, Any]) -> dict[str, str]:
     return {
         "run_id": str(row["run_id"]),
@@ -475,6 +545,83 @@ def _finding_text(value: object) -> str | None:
     if isinstance(value, str):
         return value
     return None
+
+
+def _read_stored_facts(out: Path, source: dict[str, Any]) -> dict[str, Any] | None:
+    extracted = _read_optional_json(
+        version_dir(out, str(source["run_id"]), str(source["version"])) / "extracted.json"
+    )
+    if extracted is None:
+        return None
+    return _stored_fact_row(source, extracted)
+
+
+def _fact_string_list(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
+def _fact_int(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _stored_fact_row(source: dict[str, Any], extracted: dict[str, Any]) -> dict[str, Any]:
+    stored_brief = extracted.get("brief_id")
+    if isinstance(stored_brief, str) and stored_brief != "":
+        brief_id = stored_brief
+    else:
+        brief_id = source["brief_id"]
+    selling_points = _fact_string_list(extracted.get("selling_points"))
+    pain_points = _fact_string_list(extracted.get("pain_points"))
+    claims_allowed = _fact_string_list(extracted.get("claims_allowed"))
+    disclaimers = _fact_string_list(extracted.get("disclaimers"))
+    required_elements = _fact_string_list(extracted.get("required_elements"))
+    must_include = _fact_string_list(extracted.get("must_include"))
+    must_avoid = _fact_string_list(extracted.get("must_avoid"))
+    forbidden_claims = _fact_string_list(extracted.get("forbidden_claims"))
+    regulatory_notes = _fact_string_list(extracted.get("regulatory_notes"))
+    fact_lines = _fact_string_list(extracted.get("fact_lines"))
+    return {
+        "run_id": source["run_id"],
+        "version": source["version"],
+        "brief_id": brief_id,
+        "channel": source["channel"],
+        "channel_label": source["channel_label"],
+        "title": _finding_text(extracted.get("title")),
+        "locale": _finding_text(extracted.get("locale")),
+        "product_name": _finding_text(extracted.get("product_name")),
+        "category": _finding_text(extracted.get("category")),
+        "audience_segment": _finding_text(extracted.get("audience_segment")),
+        "tone": _finding_text(extracted.get("tone")),
+        "channel_format": _finding_text(extracted.get("channel_format")),
+        "max_chars": _fact_int(extracted.get("max_chars")),
+        "conversion_goal": _finding_text(extracted.get("conversion_goal")),
+        "cta": _finding_text(extracted.get("cta")),
+        "extractor": _finding_text(extracted.get("extractor")),
+        "selling_points": selling_points,
+        "pain_points": pain_points,
+        "claims_allowed": claims_allowed,
+        "disclaimers": disclaimers,
+        "required_elements": required_elements,
+        "must_include": must_include,
+        "must_avoid": must_avoid,
+        "forbidden_claims": forbidden_claims,
+        "regulatory_notes": regulatory_notes,
+        "fact_lines": fact_lines,
+        "n_selling_points": len(selling_points),
+        "n_pain_points": len(pain_points),
+        "n_claims_allowed": len(claims_allowed),
+        "n_disclaimers": len(disclaimers),
+        "n_required_elements": len(required_elements),
+        "n_must_include": len(must_include),
+        "n_must_avoid": len(must_avoid),
+        "n_forbidden_claims": len(forbidden_claims),
+        "n_regulatory_notes": len(regulatory_notes),
+        "n_fact_lines": len(fact_lines),
+    }
 
 
 def _finding_row(source: dict[str, str], draft_id: object, finding: dict[str, Any]) -> dict[str, Any]:

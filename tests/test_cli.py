@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import json
 from pathlib import Path
 
@@ -7,7 +8,7 @@ import pytest
 
 from mcw.cli import main
 from mcw.scoring.rubric import DIMENSIONS, OFFLINE_SCORE_NOTE
-from mcw.store import FINDINGS_INVENTORY_NOTE
+from mcw.store import FACTS_INVENTORY_NOTE, FINDINGS_INVENTORY_NOTE
 
 
 def test_offline_commands(briefs_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -2757,3 +2758,469 @@ def _write_draft_run(
         _write_json(version_dir / "checklist.json", {"items": checklist_items or []})
     if approval is not None:
         _write_json(version_dir / "approval.json", approval)
+
+
+def test_facts_empty(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "empty"
+    code = main(["facts", "--out", str(out)])
+    assert code == 0
+    captured = capsys.readouterr()
+    assert "没有事实清单" in captured.out
+    assert "facts runs=0 listed=0 with_facts=0 without_facts=0" in captured.out
+    assert "by_brief: —" in captured.out
+    assert "by_channel: —" in captured.out
+    assert FACTS_INVENTORY_NOTE in captured.out
+    assert "没有事实行" not in captured.out
+    assert captured.err == ""
+
+    code = main(["facts", "--out", str(out), "--json"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["facts"] == []
+    assert payload["skipped"] == []
+    assert payload["n"] == 0
+    assert payload["n_listed"] == 0
+    assert payload["kind"] == "stored_facts"
+    assert payload["note"] == FACTS_INVENTORY_NOTE
+    assert payload["not_business_conversion"] is True
+
+    junk_only = tmp_path / "junk-only"
+    (junk_only / "runs" / "nope").mkdir(parents=True)
+    code = main(["facts", "--out", str(junk_only)])
+    assert code == 0
+    captured = capsys.readouterr()
+    assert "没有事实清单" in captured.out
+    assert "nope" not in captured.out
+    assert "跳过无效运行目录: nope" in captured.err
+    assert "facts runs=0 listed=0 with_facts=0 without_facts=0" in captured.out
+
+
+def test_facts_text_json_and_filters(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "out"
+    _write_fact_run(
+        out,
+        "zzz",
+        "coffee-wechat",
+        "2024-01-01T00:00:00+00:00",
+        "wechat",
+        "微信公众号",
+        {
+            "brief_id": "stored-coffee",
+            "product_name": "冷萃咖啡",
+            "extractor": "deterministic-v1",
+            "max_chars": 800,
+            "channel": "douyin",
+            "selling_points": ["低酸", "冷萃 12 小时"],
+            "must_include": ["低酸"],
+            "must_avoid": ["治失眠"],
+            "forbidden_claims": ["治疗"],
+            "fact_lines": ["产品：冷萃咖啡", "卖点1：低酸", "必须出现：低酸"],
+        },
+    )
+    _write_fact_run(
+        out,
+        "quiet",
+        "creditcard-official",
+        "2024-02-01T00:00:00+00:00",
+        "official_site",
+        "官网",
+        None,
+    )
+    _write_fact_run(
+        out,
+        "bad",
+        "bad-brief",
+        "2024-03-01T00:00:00+00:00",
+        "wechat",
+        "微信公众号",
+        None,
+        raw_extracted="{",
+    )
+    _write_fact_run(
+        out,
+        "blank",
+        "fitness-douyin",
+        "2024-04-01T00:00:00+00:00",
+        "douyin",
+        "抖音",
+        {},
+    )
+    _write_fact_run(
+        out,
+        "aaa",
+        "sunscreen-xhs",
+        "2024-05-01T00:00:00+00:00",
+        "xiaohongshu",
+        "小红书",
+        {
+            "product_name": "澄光防晒乳",
+            "extractor": "deterministic-v1",
+            "selling_points": ["SPF50+"],
+            "must_include": ["SPF50+", "声明"],
+            "must_avoid": ["医疗"],
+            "forbidden_claims": ["美白"],
+            "fact_lines": ["产品：澄光防晒乳"],
+            "max_chars": 500,
+        },
+    )
+    _write_fact_run(
+        out,
+        "bare",
+        "kidsnack-ecommerce",
+        "2024-06-01T00:00:00+00:00",
+        None,
+        None,
+        {"product_name": "燕麦棒", "fact_lines": ["产品：燕麦棒"], "selling_points": ["燕麦"]},
+    )
+    (out / "runs" / "nope").mkdir(parents=True)
+    before = _snapshot(out)
+    code = main(["facts", "--out", str(out)])
+    assert code == 0
+    assert _snapshot(out) == before
+    captured = capsys.readouterr()
+    assert "跳过无效运行目录: nope" in captured.err
+    text = captured.out
+    lines = text.splitlines()
+    assert "没有事实清单" not in text
+    zzz = _header_index(lines, "stored-coffee")
+    assert lines[zzz] == (
+        "zzz | stored-coffee | v1 | 微信公众号 | 冷萃咖啡 | extractor deterministic-v1 | "
+        "selling 2 | must_include 1 | must_avoid 1 | forbidden 1 | facts 3"
+    )
+    assert lines[zzz + 1 : zzz + 4] == ["产品：冷萃咖啡", "卖点1：低酸", "必须出现：低酸"]
+    blank = _header_index(lines, "fitness-douyin")
+    assert lines[blank] == (
+        "blank | fitness-douyin | v1 | 抖音 | — | selling 0 | must_include 0 | must_avoid 0 | forbidden 0 | facts 0"
+    )
+    assert lines[blank + 1] == "没有事实行"
+    aaa = _header_index(lines, "sunscreen-xhs")
+    assert lines[aaa] == (
+        "aaa | sunscreen-xhs | v1 | 小红书 | 澄光防晒乳 | extractor deterministic-v1 | "
+        "selling 1 | must_include 2 | must_avoid 1 | forbidden 1 | facts 1"
+    )
+    assert lines[aaa + 1] == "产品：澄光防晒乳"
+    bare = _header_index(lines, "kidsnack-ecommerce")
+    assert lines[bare] == (
+        "bare | kidsnack-ecommerce | v1 | unknown | 燕麦棒 | selling 1 | "
+        "must_include 0 | must_avoid 0 | forbidden 0 | facts 1"
+    )
+    assert lines[bare + 1] == "产品：燕麦棒"
+    assert text.index("zzz |") < text.index("blank |") < text.index("aaa |") < text.index("bare |")
+    assert "quiet" not in text
+    assert "bad-brief" not in text
+    assert "bad |" not in text
+    assert "facts runs=6 listed=4 with_facts=4 without_facts=2" in text
+    assert "by_brief: fitness-douyin 1, kidsnack-ecommerce 1, stored-coffee 1, sunscreen-xhs 1" in text
+    assert "by_channel: douyin 1, unknown 1, wechat 1, xiaohongshu 1" in text
+    assert f"note: {FACTS_INVENTORY_NOTE}" in text
+    assert "不是重新抽取" in text
+    assert "转化率" in text
+
+    code = main(["facts", "--out", str(out), "--json"])
+    assert code == 0
+    raw = capsys.readouterr()
+    assert raw.err == ""
+    payload = json.loads(raw.out)
+    assert payload["n"] == 6
+    assert payload["n_with_facts"] == 4
+    assert payload["n_without_facts"] == 2
+    assert payload["n_listed"] == 4
+    assert payload["skipped"] == ["nope"]
+    assert payload["not_business_conversion"] is True
+    assert payload["note"] == FACTS_INVENTORY_NOTE
+    assert payload["filters"]["run"] is None
+    assert payload["filters"]["version"] is None
+    assert payload["filters"]["channel"] is None
+    assert payload["filters"]["brief"] is None
+    assert [row["run_id"] for row in payload["facts"]] == ["zzz", "blank", "aaa", "bare"]
+    assert payload["facts"][0]["brief_id"] == "stored-coffee"
+    assert payload["facts"][0]["channel"] == "wechat"
+    assert payload["facts"][0]["channel_label"] == "微信公众号"
+    assert payload["facts"][0]["max_chars"] == 800
+    assert payload["facts"][0]["fact_lines"] == ["产品：冷萃咖啡", "卖点1：低酸", "必须出现：低酸"]
+    assert payload["facts"][1]["fact_lines"] == []
+    assert payload["facts"][1]["product_name"] is None
+    assert payload["facts"][3]["channel"] == "unknown"
+    assert "douyin" not in json.dumps(payload["facts"][0], ensure_ascii=False)
+
+    code = main(
+        [
+            "facts",
+            "--channel",
+            "xhs",
+            "--brief",
+            "sunscreen-xhs",
+            "--out",
+            str(out),
+        ]
+    )
+    assert code == 0
+    filtered = capsys.readouterr().out
+    assert "aaa | sunscreen-xhs | v1 | 小红书 | 澄光防晒乳" in filtered
+    assert "zzz |" not in filtered
+    assert "blank |" not in filtered
+    assert "bare |" not in filtered
+    assert "facts runs=6 listed=1 with_facts=4 without_facts=2" in filtered
+
+    code = main(["facts", "--brief", "sunscreen-xhs", "--channel", "wechat", "--out", str(out)])
+    assert code == 0
+    empty = capsys.readouterr().out
+    assert "没有事实清单" in empty
+    assert "facts runs=6 listed=0 with_facts=4 without_facts=2" in empty
+    assert "by_brief: —" in empty
+    assert FACTS_INVENTORY_NOTE in empty
+
+    code = main(["facts", "--channel", "unknown", "--out", str(out), "--json"])
+    assert code == 0
+    unknown = json.loads(capsys.readouterr().out)
+    assert [row["run_id"] for row in unknown["facts"]] == ["bare"]
+    assert unknown["n_with_facts"] == 4
+    assert unknown["n_listed"] == 1
+    assert unknown["facts"][0]["channel"] == "unknown"
+
+
+def test_facts_named_missing_run_exits_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "out"
+    _write_fact_run(
+        out,
+        "sun",
+        "sunscreen-xhs",
+        "2024-01-01T00:00:00+00:00",
+        "xiaohongshu",
+        "小红书",
+        {"product_name": "澄光防晒乳", "fact_lines": ["产品：澄光防晒乳"]},
+    )
+    code = main(["facts", "missing-run", "--out", str(out)])
+    assert code == 2
+    assert "找不到运行" in capsys.readouterr().err
+
+    code = main(["facts", "sun", "--version", "v9", "--out", str(out)])
+    assert code == 2
+    assert "版本索引里没有 v9" in capsys.readouterr().err
+
+    code = main(["facts", "--version", "v1", "--out", str(out)])
+    assert code == 2
+    assert "--version 需要同时提供 run id" in capsys.readouterr().err
+
+    broken = out / "runs" / "broken"
+    broken.mkdir()
+    (broken / "manifest.json").write_text("{", encoding="utf-8")
+    (broken / "versions.json").write_text("{", encoding="utf-8")
+    code = main(["facts", "broken", "--out", str(out)])
+    assert code == 2
+    assert "无法读取" in capsys.readouterr().err
+
+
+def test_facts_selects_latest_version(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "out"
+    run = out / "runs" / "sun"
+    for version, product, line in (("v1", "旧咖啡", "旧事实"), ("v2", "新咖啡", "新事实")):
+        directory = run / "versions" / version
+        directory.mkdir(parents=True)
+        _write_json(
+            directory / "extracted.json",
+            {"product_name": product, "fact_lines": [line], "extractor": version},
+        )
+    _write_json(
+        run / "manifest.json",
+        {"run_id": "sun", "brief_id": "sunscreen-xhs", "channel": "xiaohongshu", "channel_label": "小红书"},
+    )
+    _write_json(
+        run / "versions.json",
+        {
+            "run_id": "sun",
+            "versions": [
+                {
+                    "version": "v1",
+                    "created_at": "2024-01-01T00:00:00+00:00",
+                    "channel": "wechat",
+                    "channel_label": "微信公众号",
+                },
+                {
+                    "version": "v2",
+                    "created_at": "2024-02-01T00:00:00+00:00",
+                    "channel": "xiaohongshu",
+                    "channel_label": "小红书",
+                },
+            ],
+        },
+    )
+    _write_json(run / "extracted.json", {"product_name": "根目录产品", "fact_lines": ["根目录事实"]})
+    quiet = out / "runs" / "quiet"
+    quiet.mkdir(parents=True)
+    _write_json(quiet / "manifest.json", {"run_id": "quiet", "brief_id": "coffee-wechat"})
+    _write_json(
+        quiet / "versions.json",
+        {
+            "run_id": "quiet",
+            "versions": [{"version": "v1", "created_at": "2024-03-01T00:00:00+00:00"}],
+        },
+    )
+
+    code = main(["facts", "--out", str(out)])
+    assert code == 0
+    text = capsys.readouterr().out
+    assert "sun | sunscreen-xhs | v2 | 小红书 | 新咖啡 | extractor v2 | selling 0 | must_include 0 | must_avoid 0 | forbidden 0 | facts 1" in text
+    assert "新事实" in text
+    assert "旧事实" not in text
+    assert "根目录事实" not in text
+    assert "facts runs=2 listed=1 with_facts=1 without_facts=1" in text
+
+    code = main(["facts", "sun", "--version", "v1", "--out", str(out), "--json"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["n"] == 1
+    assert payload["facts"][0]["version"] == "v1"
+    assert payload["facts"][0]["product_name"] == "旧咖啡"
+    assert payload["facts"][0]["fact_lines"] == ["旧事实"]
+    assert payload["facts"][0]["channel"] == "wechat"
+    assert payload["facts"][0]["channel_label"] == "微信公众号"
+    assert "新事实" not in json.dumps(payload["facts"], ensure_ascii=False)
+
+
+def test_facts_mock_run_lists_stored_lines_and_does_not_call_extract(
+    briefs_dir: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("facts must not call a model, extract, or score")
+
+    out = tmp_path / "out"
+    assert (
+        main(
+            [
+                "run",
+                str(briefs_dir / "sunscreen-xhs.yaml"),
+                "--mock",
+                "--run-id",
+                "demo-sunscreen",
+                "--out",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    stored_path = out / "runs" / "demo-sunscreen" / "versions" / "v1" / "extracted.json"
+    stored = json.loads(stored_path.read_text(encoding="utf-8"))
+    assert stored["fact_lines"]
+    before = _snapshot(out)
+    extract_module = importlib.import_module("mcw.stages.extract")
+    monkeypatch.setattr(extract_module, "extract", fail)
+    monkeypatch.setattr("mcw.cli.extract", fail)
+    monkeypatch.setattr("mcw.pipeline.extract", fail)
+    monkeypatch.setattr("mcw.cli.load_brief", fail)
+    monkeypatch.setattr("mcw.schema.load_brief", fail)
+    monkeypatch.setattr("mcw.models.ExtractedFacts.from_dict", fail)
+    monkeypatch.setattr("mcw.cli.rescore_version", fail)
+    monkeypatch.setattr("mcw.store.score_text_card", fail)
+    monkeypatch.setattr("mcw.scoring.rubric.score_text", fail)
+    monkeypatch.setattr("mcw.risk.rules.run_rules", fail)
+    monkeypatch.setattr("mcw.textutil.char_count", fail)
+    monkeypatch.setattr("urllib.request.urlopen", fail)
+    code = main(["facts", "--out", str(out)])
+    assert code == 0
+    assert _snapshot(out) == before
+    captured = capsys.readouterr()
+    text = captured.out
+    assert captured.err == ""
+    assert "没有事实清单" not in text
+    assert "没有事实行" not in text
+    assert FACTS_INVENTORY_NOTE in text
+    assert "不是重新抽取" in text
+    assert "转化率" in text
+    assert "facts runs=1 listed=1 with_facts=1 without_facts=0" in text
+    header = (
+        "demo-sunscreen | sunscreen-xhs | v1 | 小红书 | "
+        f"{stored['product_name']} | extractor {stored['extractor']} | "
+        f"selling {len(stored['selling_points'])} | "
+        f"must_include {len(stored['must_include'])} | "
+        f"must_avoid {len(stored['must_avoid'])} | "
+        f"forbidden {len(stored['forbidden_claims'])} | "
+        f"facts {len(stored['fact_lines'])}"
+    )
+    lines = text.splitlines()
+    assert header in lines
+    start = lines.index(header)
+    assert lines[start + 1 : start + 1 + len(stored["fact_lines"])] == stored["fact_lines"]
+
+    code = main(["facts", "--out", str(out), "--json"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["not_business_conversion"] is True
+    assert payload["note"] == FACTS_INVENTORY_NOTE
+    assert payload["n_listed"] == 1
+    row = payload["facts"][0]
+    assert row["run_id"] == "demo-sunscreen"
+    assert row["version"] == "v1"
+    assert row["brief_id"] == stored["brief_id"]
+    assert row["product_name"] == stored["product_name"]
+    assert row["title"] == stored["title"]
+    assert row["locale"] == stored["locale"]
+    assert row["extractor"] == stored["extractor"]
+    assert row["max_chars"] == stored["max_chars"]
+    assert row["fact_lines"] == stored["fact_lines"]
+    assert row["selling_points"] == stored["selling_points"]
+    assert row["must_include"] == stored["must_include"]
+    assert row["must_avoid"] == stored["must_avoid"]
+    assert row["forbidden_claims"] == stored["forbidden_claims"]
+    assert row["n_fact_lines"] == len(stored["fact_lines"])
+    assert row["n_selling_points"] == len(stored["selling_points"])
+    assert row["channel"] == "xiaohongshu"
+    assert row["channel_label"] == "小红书"
+
+
+def test_facts_help(capsys: pytest.CaptureFixture[str]) -> None:
+    code = main(["facts", "--help"])
+    assert code == 0
+    text = capsys.readouterr().out
+    assert "--out" in text
+    assert "--json" in text
+    assert "--version" in text
+    assert "--channel" in text
+    assert "--brief" in text
+    assert "只读" in text
+    assert "不调用模型" in text
+    assert "不是转化率" in text
+    assert "不重新抽取" in text
+
+    code = main(["--help"])
+    assert code == 0
+    assert "facts" in capsys.readouterr().out
+
+
+def _write_fact_run(
+    out: Path,
+    run_id: str,
+    brief_id: str,
+    created_at: str,
+    channel: str | None,
+    channel_label: str | None,
+    extracted: object | None,
+    *,
+    raw_extracted: str | None = None,
+) -> None:
+    run = out / "runs" / run_id
+    version_dir = run / "versions" / "v1"
+    version_dir.mkdir(parents=True, exist_ok=True)
+    manifest: dict = {"run_id": run_id, "brief_id": brief_id}
+    record: dict = {
+        "version": "v1",
+        "created_at": created_at,
+        "approval_status": "pending",
+        "overall_score": 100,
+    }
+    if channel is not None:
+        manifest["channel"] = channel
+        record["channel"] = channel
+    if channel_label is not None:
+        manifest["channel_label"] = channel_label
+        record["channel_label"] = channel_label
+    _write_json(run / "manifest.json", manifest)
+    _write_json(run / "versions.json", {"run_id": run_id, "versions": [record]})
+    if raw_extracted is not None:
+        (version_dir / "extracted.json").write_text(raw_extracted, encoding="utf-8")
+    elif extracted is not None:
+        _write_json(version_dir / "extracted.json", extracted)
