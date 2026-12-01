@@ -41,6 +41,8 @@ jobs:
           python -m mcw show --out .mcw --json > /tmp/mcw-show.json
           python -m mcw facts --out .mcw | tee /tmp/mcw-facts.txt
           python -m mcw facts --out .mcw --json > /tmp/mcw-facts.json
+          python -m mcw scores --out .mcw | tee /tmp/mcw-scores.txt
+          python -m mcw scores --out .mcw --json > /tmp/mcw-scores.json
           python - <<'PY'
           import json
           from pathlib import Path
@@ -199,5 +201,35 @@ jobs:
           assert fact["forbidden_claims"] == extracted["forbidden_claims"]
           assert fact["n_fact_lines"] == len(extracted["fact_lines"])
           assert fact["n_selling_points"] == len(extracted["selling_points"])
+          scores_text = Path("/tmp/mcw-scores.txt").read_text(encoding="utf-8")
+          assert "ci-sunscreen" in scores_text
+          assert "离线内容分" in scores_text
+          assert "转化率" in scores_text
+          assert "scores runs=" in scores_text
+          for stored in stored_scores["drafts"]:
+              assert stored["draft_id"] in scores_text
+          scores_payload = json.loads(Path("/tmp/mcw-scores.json").read_text(encoding="utf-8"))
+          assert scores_payload["kind"] == "stored_scores"
+          assert scores_payload["not_business_conversion"] is True
+          assert scores_payload["n"] == 1
+          assert scores_payload["n_with_scores"] == 1
+          assert scores_payload["n_without_scores"] == 0
+          assert scores_payload["n_listed"] == len(stored_scores["drafts"])
+          assert "转化率" in scores_payload["note"]
+          assert "离线内容分" in scores_payload["note"]
+          score_rows = scores_payload["scores"]
+          assert [row["version"] for row in score_rows] == ["v2"] * len(score_rows)
+          assert [row["draft_id"] for row in score_rows] == [item["draft_id"] for item in stored_scores["drafts"]]
+          assert sum(1 for row in score_rows if row["recommended"]) == 1
+          assert next(row["draft_id"] for row in score_rows if row["recommended"]) == best_id
+          for row, stored in zip(score_rows, stored_scores["drafts"]):
+              assert row["overall"] == stored["score"]["overall"]
+              for key in (
+                  "selling_point_accuracy",
+                  "channel_fit",
+                  "compliance",
+                  "readability",
+              ):
+                  assert row[key] == stored["score"]["dimensions"][key]["score"]
           print("ci demo ok", len(drafts["drafts"]))
           PY

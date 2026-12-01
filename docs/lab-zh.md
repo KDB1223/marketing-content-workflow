@@ -153,6 +153,7 @@ python3 -m mcw list-findings
 python3 -m mcw list-drafts
 python3 -m mcw show
 python3 -m mcw facts
+python3 -m mcw scores
 python3 -m mcw compare lab-card --left v1 --right v2
 ```
 
@@ -175,6 +176,8 @@ python3 -m mcw compare lab-card --left v1 --right v2
 跑完 Mock 之后，`mcw show lab-sunscreen` 打印已经保存的正文，并带上已保存的维度分、清单发现和确认状态。它只读 `drafts.json` 里的 text，不调用模型，不重算量表，也不重跑风险规则。没有正文的回退行会留空，不会编一句文案。这些分数仍是离线内容分，不是投放转化率。
 
 `mcw facts` 回答的是提取阶段：生成器当时拿到的事实清单是什么。它仍是只读，先读 `manifest.json` 和 `versions.json`，再读该版本的 `extracted.json`，不调用模型，不重新跑 `extract()`，也不去读 `briefs/` 里的原文。文件缺失或不是对象时，这次运行记为没有事实清单，不会现编一行。默认仍是每条运行的最新版本。`mcw facts <run> [--version v1]` 只看这一条。`--brief`、`--channel` 同时生效。`--brief` 精确匹配索引上的 Brief id；`--channel` 接受规范渠道 id、中文渠道名或 `CHANNEL_ALIASES` 里的别名（例如 `xhs`）；旧索引没有渠道时是 `unknown`，只匹配 `unknown`。没有命中，或版本里本来就没有可用的 `extracted.json`，都打印 `没有事实清单`，退出码仍是 0。有事实清单和没有事实清单的运行数在过滤之前就算好。这些行是已保存的事实清单，不是重新抽取，不是离线内容分，也不是投放转化率。
+
+`mcw scores` 回答的是分数本身：选中版本的 `scores.json` 里，每一份草稿已经记下的四个维度和总分是多少。它仍是只读，先读 `manifest.json` 和 `versions.json`，再读该版本的 `scores.json`，按文件顺序列出每一条，不限于 `best_draft_id`。它不调用模型，不重算量表，也不重跑风险规则。和 `mcw score --run` 的差别是：`score --run` 会按正文再算一遍；`scores` 只打印已经写好的数，改过的存档就按改过的数显示，不会悄悄改回去。变体或角度缺了，才用 `drafts.json` 或版本索引上的 `variant_scores` 补，补不到就留空。文件缺失或不是对象时，这次运行记为没有分数，不会现编一行。默认仍是每条运行的最新版本。`mcw scores <run> [--version v1]` 只看这一条。`--draft`、`--variant`、`--brief`、`--channel` 同时生效。`--channel` 接受规范渠道 id、中文渠道名或 `CHANNEL_ALIASES` 里的别名（例如 `xhs`）；旧索引没有渠道时是 `unknown`，只匹配 `unknown`。没有命中，或版本里本来就没有分数行，都打印 `没有分数`，退出码仍是 0。有分数和没有分数的运行数在过滤之前就算好。这些数字是已保存的离线内容分，不是投放转化率。
 
 对照 Markdown 含审阅备注、推荐变体各维加减分、按变体的 unified diff，以及消除或新出现的检查项。开头重复离线分说明，避免把 `+0` 读成「转化没变」或把 `-6` 读成「少卖了 6%」。
 

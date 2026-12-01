@@ -1,4 +1,4 @@
-"""Command line: mcw run | score | compare | list-versions | list-runs | list-briefs | stats | failures | list-findings | list-drafts | show | facts.
+"""Command line: mcw run | score | compare | list-versions | list-runs | list-briefs | stats | failures | list-findings | list-drafts | show | facts | scores.
 
 ``mcw list-briefs`` inventories Brief files in a directory (default ``briefs/``).
 It validates each file with the existing schema loader. It does not call a
@@ -33,6 +33,12 @@ rates.
 for that same selection. It reads saved artifacts only. It does not call a
 model, re-run extract, load the Brief file, or recompute the rubric. The rows
 are not a re-extract, not an offline content score, and not a conversion rate.
+
+``mcw scores`` inventories stored dimension scores (``scores.json``) for that
+same selection, including drafts that were not recommended. It reads saved
+artifacts only. It does not call a model, recompute the rubric, re-run risk
+rules, or load a Brief file. The numbers are stored offline content scores,
+not a conversion rate.
 """
 
 from __future__ import annotations
@@ -59,6 +65,7 @@ from mcw.store import (
     inventory_drafts,
     inventory_facts,
     inventory_failures,
+    inventory_scores,
     inventory_findings,
     list_saved_runs,
     show_drafts,
@@ -213,6 +220,21 @@ def build_parser() -> argparse.ArgumentParser:
     facts.add_argument("--out", default=".mcw")
     facts.add_argument("--json", action="store_true", dest="as_json")
     facts.set_defaults(handler=cmd_facts)
+
+    scores_help = (
+        "列出已保存的 scores.json 维度分，含未推荐稿。"
+        "只读存档，不重算量表，也不是转化率。"
+    )
+    scores = sub.add_parser("scores", help=scores_help, description=scores_help)
+    scores.add_argument("run", nargs="?", default=None, help="只看这一次运行；默认扫描全部")
+    scores.add_argument("--version", default=None, help="配合 run id，默认该运行的最新版")
+    scores.add_argument("--draft", default=None, help="按 draft id 精确过滤")
+    scores.add_argument("--variant", default=None, help="按变体精确过滤")
+    scores.add_argument("--channel", default=None, help="按渠道 id、中文名或别名过滤")
+    scores.add_argument("--brief", dest="brief_id", default=None, help="按 Brief.id 精确过滤")
+    scores.add_argument("--out", default=".mcw")
+    scores.add_argument("--json", action="store_true", dest="as_json")
+    scores.set_defaults(handler=cmd_scores)
     return parser
 
 
@@ -586,6 +608,58 @@ def cmd_facts(args: argparse.Namespace) -> int:
     print("by_channel: " + _format_breakdown(payload["by_channel"], "channel"))
     print(f"note: {payload['note']}")
     return 0
+
+
+def cmd_scores(args: argparse.Namespace) -> int:
+    payload = inventory_scores(
+        Path(args.out),
+        run_id=args.run,
+        version=args.version,
+        draft=args.draft,
+        variant=args.variant,
+        channel=args.channel,
+        brief=args.brief_id,
+    )
+    if args.as_json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    for name in payload["skipped"]:
+        print(f"跳过无效运行目录: {name}", file=sys.stderr)
+    if not payload["scores"]:
+        print("没有分数")
+    else:
+        for item in payload["scores"]:
+            print(_format_score_row(item))
+    print(
+        "scores runs={n} listed={listed} with_scores={with_scores} without_scores={without}".format(
+            n=payload["n"],
+            listed=payload["n_listed"],
+            with_scores=payload["n_with_scores"],
+            without=payload["n_without_scores"],
+        )
+    )
+    print("by_brief: " + _format_breakdown(payload["by_brief"], "brief_id"))
+    print("by_channel: " + _format_breakdown(payload["by_channel"], "channel"))
+    print("by_variant: " + _format_breakdown(payload["by_variant"], "variant"))
+    print(f"note: {payload['note']}")
+    return 0
+
+
+def _format_score_row(item: dict) -> str:
+    marker = "recommended" if item.get("recommended") else "—"
+    parts = [
+        _cell(item.get("run_id")),
+        _cell(item.get("brief_id")),
+        _cell(item.get("version")),
+        _cell(item.get("draft_id")),
+        _cell(item.get("variant")),
+        _cell(item.get("angle")),
+    ]
+    for key, label in DIMENSIONS:
+        parts.append(f"{label} {_number_cell(item.get(key))}")
+    parts.append(f"overall {_number_cell(item.get('overall'))}")
+    parts.append(marker)
+    return " | ".join(parts)
 
 
 def _print_fact_sheet(item: dict) -> None:

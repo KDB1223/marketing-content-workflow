@@ -3224,3 +3224,497 @@ def _write_fact_run(
         (version_dir / "extracted.json").write_text(raw_extracted, encoding="utf-8")
     elif extracted is not None:
         _write_json(version_dir / "extracted.json", extracted)
+
+
+def test_scores_empty(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "empty"
+    code = main(["scores", "--out", str(out)])
+    assert code == 0
+    captured = capsys.readouterr()
+    assert "没有分数" in captured.out
+    assert "scores runs=0 listed=0 with_scores=0 without_scores=0" in captured.out
+    assert "by_brief: —" in captured.out
+    assert "by_channel: —" in captured.out
+    assert "by_variant: —" in captured.out
+    assert f"note: {OFFLINE_SCORE_NOTE}" in captured.out
+    assert "转化率" in captured.out
+    assert captured.err == ""
+
+    code = main(["scores", "--out", str(out), "--json"])
+    assert code == 0
+    raw = capsys.readouterr().out
+    assert "离线内容分" in raw
+    payload = json.loads(raw)
+    assert payload["scores"] == []
+    assert payload["skipped"] == []
+    assert payload["n"] == 0
+    assert payload["n_listed"] == 0
+    assert payload["kind"] == "stored_scores"
+    assert payload["note"] == OFFLINE_SCORE_NOTE
+    assert payload["not_business_conversion"] is True
+
+    junk_only = tmp_path / "junk-only"
+    (junk_only / "runs" / "nope").mkdir(parents=True)
+    code = main(["scores", "--out", str(junk_only)])
+    assert code == 0
+    captured = capsys.readouterr()
+    assert "没有分数" in captured.out
+    assert "nope" not in captured.out
+    assert "跳过无效运行目录: nope" in captured.err
+    assert "scores runs=0 listed=0 with_scores=0 without_scores=0" in captured.out
+    assert f"note: {OFFLINE_SCORE_NOTE}" in captured.out
+
+
+def test_scores_text_json_and_filters(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "out"
+    _write_score_run(
+        out,
+        "zzz",
+        "coffee-wechat",
+        "2024-01-01T00:00:00+00:00",
+        "wechat",
+        "微信公众号",
+        {
+            "best_draft_id": "z-b",
+            "drafts": [
+                "skip",
+                _score_entry("z-b", "B", "痛点", 99, {key: 10 for key, _label in DIMENSIONS}),
+                _score_entry("z-a", "A", "清单", 100, {key: 100 for key, _label in DIMENSIONS}),
+            ],
+        },
+        best_draft_id="z-a",
+    )
+    _write_score_run(
+        out,
+        "quiet",
+        "creditcard-official",
+        "2024-02-01T00:00:00+00:00",
+        "official_site",
+        "官网",
+        None,
+    )
+    _write_score_run(
+        out,
+        "bad",
+        "bad-brief",
+        "2024-03-01T00:00:00+00:00",
+        "wechat",
+        "微信公众号",
+        None,
+        raw_scores="{",
+    )
+    _write_score_run(
+        out,
+        "aaa",
+        "sunscreen-xhs",
+        "2024-05-01T00:00:00+00:00",
+        "xiaohongshu",
+        "小红书",
+        {
+            "drafts": [
+                _score_entry(
+                    "a-b",
+                    "B",
+                    "场景",
+                    88,
+                    {
+                        "selling_point_accuracy": 7,
+                        "channel_fit": 80,
+                        "compliance": 90,
+                        "readability": 70,
+                    },
+                ),
+                _score_entry("a-a", "A", "痛点", 100, {key: 100 for key, _label in DIMENSIONS}),
+            ]
+        },
+        best_draft_id="a-a",
+    )
+    _write_score_run(
+        out,
+        "bare",
+        "kidsnack-ecommerce",
+        "2024-06-01T00:00:00+00:00",
+        None,
+        None,
+        {"drafts": [_score_entry("bare-a", "A", "简", 50, {key: 40 for key, _label in DIMENSIONS})]},
+        best_draft_id="bare-a",
+    )
+    (out / "runs" / "nope").mkdir(parents=True)
+    before = _snapshot(out)
+    code = main(["scores", "--out", str(out)])
+    assert code == 0
+    assert _snapshot(out) == before
+    captured = capsys.readouterr()
+    assert "跳过无效运行目录: nope" in captured.err
+    text = captured.out
+    assert "没有分数" not in text
+    assert (
+        "zzz | coffee-wechat | v1 | z-b | B | 痛点 | "
+        "卖点准确 10 | 渠道适配 10 | 合规 10 | 可读性 10 | overall 99 | —"
+    ) in text
+    assert (
+        "zzz | coffee-wechat | v1 | z-a | A | 清单 | "
+        "卖点准确 100 | 渠道适配 100 | 合规 100 | 可读性 100 | overall 100 | recommended"
+    ) in text
+    assert (
+        "aaa | sunscreen-xhs | v1 | a-b | B | 场景 | "
+        "卖点准确 7 | 渠道适配 80 | 合规 90 | 可读性 70 | overall 88 | —"
+    ) in text
+    assert (
+        "aaa | sunscreen-xhs | v1 | a-a | A | 痛点 | "
+        "卖点准确 100 | 渠道适配 100 | 合规 100 | 可读性 100 | overall 100 | recommended"
+    ) in text
+    assert (
+        "bare | kidsnack-ecommerce | v1 | bare-a | A | 简 | "
+        "卖点准确 40 | 渠道适配 40 | 合规 40 | 可读性 40 | overall 50 | recommended"
+    ) in text
+    assert text.index("zzz |") < text.index("aaa |") < text.index("bare |")
+    assert "quiet" not in text
+    assert "bad-brief" not in text
+    assert "bad |" not in text
+    assert "scores runs=5 listed=5 with_scores=3 without_scores=2" in text
+    assert "by_brief: coffee-wechat 2, sunscreen-xhs 2, kidsnack-ecommerce 1" in text
+    assert "by_channel: wechat 2, xiaohongshu 2, unknown 1" in text
+    assert "by_variant: A 3, B 2" in text
+    assert f"note: {OFFLINE_SCORE_NOTE}" in text
+    assert "转化率" in text
+
+    code = main(["scores", "--out", str(out), "--json"])
+    assert code == 0
+    raw = capsys.readouterr()
+    assert raw.err == ""
+    assert "离线内容分" in raw.out
+    payload = json.loads(raw.out)
+    assert payload["kind"] == "stored_scores"
+    assert payload["n"] == 5
+    assert payload["n_with_scores"] == 3
+    assert payload["n_without_scores"] == 2
+    assert payload["n_listed"] == 5
+    assert payload["n_recommended"] == 3
+    assert payload["skipped"] == ["nope"]
+    assert payload["not_business_conversion"] is True
+    assert payload["note"] == OFFLINE_SCORE_NOTE
+    assert payload["filters"]["run"] is None
+    assert payload["filters"]["version"] is None
+    assert [row["draft_id"] for row in payload["scores"]] == ["z-b", "z-a", "a-b", "a-a", "bare-a"]
+    assert payload["scores"][0]["overall"] == 99
+    assert payload["scores"][0]["selling_point_accuracy"] == 10
+    assert payload["scores"][0]["recommended"] is False
+    assert payload["scores"][2]["selling_point_accuracy"] == 7
+    assert payload["scores"][2]["overall"] == 88
+    assert payload["scores"][4]["channel"] == "unknown"
+
+    code = main(
+        [
+            "scores",
+            "--draft",
+            "a-b",
+            "--variant",
+            "B",
+            "--channel",
+            "xhs",
+            "--brief",
+            "sunscreen-xhs",
+            "--out",
+            str(out),
+        ]
+    )
+    assert code == 0
+    filtered = capsys.readouterr().out
+    assert "aaa | sunscreen-xhs | v1 | a-b | B | 场景 | 卖点准确 7 |" in filtered
+    assert "zzz |" not in filtered
+    assert "bare |" not in filtered
+    assert "scores runs=5 listed=1 with_scores=3 without_scores=2" in filtered
+    assert f"note: {OFFLINE_SCORE_NOTE}" in filtered
+
+    code = main(["scores", "--draft", "a-b", "--variant", "A", "--out", str(out)])
+    assert code == 0
+    empty = capsys.readouterr().out
+    assert "没有分数" in empty
+    assert "scores runs=5 listed=0 with_scores=3 without_scores=2" in empty
+    assert "by_brief: —" in empty
+    assert "by_variant: —" in empty
+    assert f"note: {OFFLINE_SCORE_NOTE}" in empty
+
+    code = main(["scores", "--channel", "unknown", "--out", str(out), "--json"])
+    assert code == 0
+    unknown = json.loads(capsys.readouterr().out)
+    assert [row["draft_id"] for row in unknown["scores"]] == ["bare-a"]
+    assert unknown["n_with_scores"] == 3
+    assert unknown["n_listed"] == 1
+    assert unknown["scores"][0]["channel"] == "unknown"
+
+
+def test_scores_named_missing_run_exits_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "out"
+    _write_score_run(
+        out,
+        "sun",
+        "sunscreen-xhs",
+        "2024-01-01T00:00:00+00:00",
+        "xiaohongshu",
+        "小红书",
+        {"drafts": [_score_entry("s-a", "A", "痛点", 100, {key: 100 for key, _label in DIMENSIONS})]},
+        best_draft_id="s-a",
+    )
+    code = main(["scores", "missing-run", "--out", str(out)])
+    assert code == 2
+    assert "找不到运行" in capsys.readouterr().err
+
+    code = main(["scores", "sun", "--version", "v9", "--out", str(out)])
+    assert code == 2
+    assert "版本索引里没有 v9" in capsys.readouterr().err
+
+    code = main(["scores", "--version", "v1", "--out", str(out)])
+    assert code == 2
+    assert "--version 需要同时提供 run id" in capsys.readouterr().err
+
+    broken = out / "runs" / "broken"
+    broken.mkdir()
+    (broken / "manifest.json").write_text("{", encoding="utf-8")
+    (broken / "versions.json").write_text("{", encoding="utf-8")
+    code = main(["scores", "broken", "--out", str(out)])
+    assert code == 2
+    assert "无法读取" in capsys.readouterr().err
+
+
+def test_scores_selects_latest_version(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "out"
+    run = out / "runs" / "sun"
+    for version, draft_id, overall in (("v1", "old-a", 11), ("v2", "new-a", 100)):
+        directory = run / "versions" / version
+        directory.mkdir(parents=True)
+        _write_json(
+            directory / "scores.json",
+            {"drafts": [_score_entry(draft_id, "A", version, overall, {key: overall for key, _label in DIMENSIONS})]},
+        )
+    _write_json(
+        run / "manifest.json",
+        {"run_id": "sun", "brief_id": "sunscreen-xhs", "channel": "xiaohongshu", "channel_label": "小红书"},
+    )
+    _write_json(
+        run / "versions.json",
+        {
+            "run_id": "sun",
+            "versions": [
+                {
+                    "version": "v1",
+                    "created_at": "2024-01-01T00:00:00+00:00",
+                    "best_draft_id": "old-a",
+                    "channel": "wechat",
+                    "channel_label": "微信公众号",
+                },
+                {
+                    "version": "v2",
+                    "created_at": "2024-02-01T00:00:00+00:00",
+                    "best_draft_id": "new-a",
+                    "channel": "xiaohongshu",
+                    "channel_label": "小红书",
+                },
+            ],
+        },
+    )
+    _write_json(
+        run / "scores.json",
+        {"drafts": [_score_entry("root-only", "A", "根目录", 1, {key: 1 for key, _label in DIMENSIONS})]},
+    )
+    quiet = out / "runs" / "quiet"
+    quiet.mkdir(parents=True)
+    _write_json(quiet / "manifest.json", {"run_id": "quiet", "brief_id": "coffee-wechat"})
+    _write_json(
+        quiet / "versions.json",
+        {"run_id": "quiet", "versions": [{"version": "v1", "created_at": "2024-03-01T00:00:00+00:00"}]},
+    )
+
+    code = main(["scores", "--out", str(out)])
+    assert code == 0
+    text = capsys.readouterr().out
+    assert "sun | sunscreen-xhs | v2 | new-a | A | v2 | 卖点准确 100 | 渠道适配 100 | 合规 100 | 可读性 100 | overall 100 | recommended" in text
+    assert "old-a" not in text
+    assert "根目录" not in text
+    assert "scores runs=2 listed=1 with_scores=1 without_scores=1" in text
+    assert f"note: {OFFLINE_SCORE_NOTE}" in text
+
+    code = main(["scores", "sun", "--version", "v1", "--out", str(out), "--json"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["n"] == 1
+    assert payload["scores"][0]["version"] == "v1"
+    assert payload["scores"][0]["draft_id"] == "old-a"
+    assert payload["scores"][0]["overall"] == 11
+    assert payload["scores"][0]["channel"] == "wechat"
+    assert payload["scores"][0]["channel_label"] == "微信公众号"
+    assert payload["scores"][0]["recommended"] is True
+    assert "new-a" not in json.dumps(payload["scores"], ensure_ascii=False)
+
+
+def test_scores_mock_run_prints_tampered_stored_scores(
+    briefs_dir: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("scores must not call a model, load a brief, or rescore")
+
+    out = tmp_path / "out"
+    assert (
+        main(
+            [
+                "run",
+                str(briefs_dir / "sunscreen-xhs.yaml"),
+                "--mock",
+                "--run-id",
+                "demo-sunscreen",
+                "--out",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    scores_path = out / "runs" / "demo-sunscreen" / "versions" / "v1" / "scores.json"
+    stored = json.loads(scores_path.read_text(encoding="utf-8"))
+    assert len(stored["drafts"]) > 1
+    target = stored["drafts"][0]
+    target["score"]["dimensions"]["selling_point_accuracy"]["score"] = 7
+    target["score"]["overall"] = 13
+    scores_path.write_text(json.dumps(stored, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    before = _snapshot(out)
+    extract_module = importlib.import_module("mcw.stages.extract")
+    monkeypatch.setattr(extract_module, "extract", fail)
+    monkeypatch.setattr("mcw.cli.extract", fail)
+    monkeypatch.setattr("mcw.pipeline.extract", fail)
+    monkeypatch.setattr("mcw.cli.load_brief", fail)
+    monkeypatch.setattr("mcw.schema.load_brief", fail)
+    monkeypatch.setattr("mcw.models.ExtractedFacts.from_dict", fail)
+    monkeypatch.setattr("mcw.cli.rescore_version", fail)
+    monkeypatch.setattr("mcw.cli.score_text", fail)
+    monkeypatch.setattr("mcw.store.score_text_card", fail)
+    monkeypatch.setattr("mcw.scoring.rubric.score_text", fail)
+    monkeypatch.setattr("mcw.risk.rules.run_rules", fail)
+    monkeypatch.setattr("mcw.textutil.char_count", fail)
+    monkeypatch.setattr("urllib.request.urlopen", fail)
+    code = main(["scores", "--out", str(out)])
+    assert code == 0
+    assert _snapshot(out) == before
+    captured = capsys.readouterr()
+    text = captured.out
+    assert captured.err == ""
+    assert "没有分数" not in text
+    assert OFFLINE_SCORE_NOTE in text
+    assert "转化率" in text
+    assert f"scores runs=1 listed={len(stored['drafts'])} with_scores=1 without_scores=0" in text
+    tampered = (
+        f"demo-sunscreen | sunscreen-xhs | v1 | {target['draft_id']} | {target['variant']} | {target['angle']} | "
+        "卖点准确 7 | 渠道适配 "
+        f"{target['score']['dimensions']['channel_fit']['score']} | 合规 "
+        f"{target['score']['dimensions']['compliance']['score']} | 可读性 "
+        f"{target['score']['dimensions']['readability']['score']} | overall 13 | "
+    )
+    assert tampered in text
+    for row in stored["drafts"]:
+        assert row["draft_id"] in text
+    best_id = stored["best_draft_id"]
+    best_line = next(line for line in text.splitlines() if best_id in line and line.startswith("demo-sunscreen"))
+    if best_id == target["draft_id"]:
+        assert best_line.endswith("recommended")
+        assert "overall 13" in best_line
+    else:
+        assert best_line.endswith("recommended")
+        assert "overall 13" not in best_line
+
+    code = main(["scores", "--out", str(out), "--json"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["kind"] == "stored_scores"
+    assert payload["not_business_conversion"] is True
+    assert payload["note"] == OFFLINE_SCORE_NOTE
+    assert payload["n_listed"] == len(stored["drafts"])
+    assert [row["draft_id"] for row in payload["scores"]] == [item["draft_id"] for item in stored["drafts"]]
+    first = payload["scores"][0]
+    assert first["selling_point_accuracy"] == 7
+    assert first["overall"] == 13
+    assert first["channel_fit"] == target["score"]["dimensions"]["channel_fit"]["score"]
+    assert first["recommended"] is (first["draft_id"] == best_id)
+    assert sum(1 for row in payload["scores"] if row["recommended"]) == 1
+
+
+def test_scores_help(capsys: pytest.CaptureFixture[str]) -> None:
+    code = main(["scores", "--help"])
+    assert code == 0
+    text = capsys.readouterr().out
+    assert "--out" in text
+    assert "--json" in text
+    assert "--version" in text
+    assert "--draft" in text
+    assert "--variant" in text
+    assert "--channel" in text
+    assert "--brief" in text
+    assert "只读" in text
+    assert "不重算量表" in text
+    assert "不是转化率" in text
+
+    code = main(["--help"])
+    assert code == 0
+    assert "scores" in capsys.readouterr().out
+
+
+def _score_entry(
+    draft_id: str,
+    variant: str,
+    angle: str,
+    overall: object,
+    dimensions: dict[str, object],
+) -> dict:
+    return {
+        "draft_id": draft_id,
+        "variant": variant,
+        "angle": angle,
+        "score": {
+            "overall": overall,
+            "dimensions": {
+                key: {"label": label, "score": dimensions[key]}
+                for key, label in DIMENSIONS
+                if key in dimensions
+            },
+        },
+    }
+
+
+def _write_score_run(
+    out: Path,
+    run_id: str,
+    brief_id: str,
+    created_at: str,
+    channel: str | None,
+    channel_label: str | None,
+    scores: object | None,
+    *,
+    raw_scores: str | None = None,
+    best_draft_id: str | None = None,
+) -> None:
+    run = out / "runs" / run_id
+    version_dir = run / "versions" / "v1"
+    version_dir.mkdir(parents=True, exist_ok=True)
+    manifest: dict = {"run_id": run_id, "brief_id": brief_id}
+    record: dict = {
+        "version": "v1",
+        "created_at": created_at,
+        "approval_status": "pending",
+        "overall_score": 100,
+    }
+    if best_draft_id is not None:
+        record["best_draft_id"] = best_draft_id
+    if channel is not None:
+        manifest["channel"] = channel
+        record["channel"] = channel
+    if channel_label is not None:
+        manifest["channel_label"] = channel_label
+        record["channel_label"] = channel_label
+    _write_json(run / "manifest.json", manifest)
+    _write_json(run / "versions.json", {"run_id": run_id, "versions": [record]})
+    if raw_scores is not None:
+        (version_dir / "scores.json").write_text(raw_scores, encoding="utf-8")
+    elif scores is not None:
+        _write_json(version_dir / "scores.json", scores)
