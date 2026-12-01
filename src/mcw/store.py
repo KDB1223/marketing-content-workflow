@@ -479,6 +479,177 @@ def inventory_facts(
     }
 
 
+def inventory_scores(
+    out: Path,
+    run_id: str | None = None,
+    version: str | None = None,
+    *,
+    draft: str | None = None,
+    variant: str | None = None,
+    channel: str | None = None,
+    brief: str | None = None,
+) -> dict[str, Any]:
+    """Inventory stored dimension scores for the selected versions.
+
+    Reads manifest.json and versions.json first, using the same latest-version
+    rule as list_saved_runs. Then reads that version's scores.json and walks
+    every draft entry, in file order, not only best_draft_id. Variant and
+    angle come from the scores entry when those strings are present. A missing
+    field falls back to drafts.json, then to variant_scores on the version
+    index, and stays null when neither has it. A missing, unreadable, or
+    non-object scores.json, or a missing or non-list drafts field, keeps the
+    source in the loaded set and adds no score rows. Non-dict draft entries
+    are skipped. Present numeric scores are copied only when they are finite
+    numbers. overall is not recomputed from the dimensions, and no dimension
+    is recomputed from draft text. The preferred shape is the score object
+    (overall and dimensions.<key>.score). If score is missing, a flatter
+    entry that already stores those fields is accepted. recommended is true
+    when the draft id equals the version index best_draft_id. Filters are
+    exact and combined. channel matches a canonical id, the Chinese label, or
+    CHANNEL_ALIASES. An index without a channel is unknown and only matches
+    that text. Loaded-run counts are taken before filters. n_listed,
+    recommended counts, and the breakdowns count only the remaining rows.
+    This does not call a model, recompute the rubric, re-run risk rules, load
+    a Brief file, or write files. The numbers are stored offline content
+    scores, not conversion rates.
+    """
+    if version is not None and run_id is None:
+        raise MCWError("--version 需要同时提供 run id")
+    if run_id is not None:
+        selected = [_draft_source(out, run_id, version)]
+        skipped: list[str] = []
+    else:
+        inventory = list_saved_runs(out)
+        selected = [_draft_source_from_row(out, row) for row in inventory["runs"]]
+        skipped = list(inventory["skipped"])
+    loaded: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+    for source in selected:
+        loaded.append((source, _stored_score_rows(out, source)))
+    listed: list[dict[str, Any]] = []
+    for source, rows in loaded:
+        if not _finding_source_matches(source, channel=channel, brief=brief):
+            continue
+        for row in rows:
+            if _draft_row_matches(row, draft=draft, variant=variant):
+                listed.append(row)
+    n_with = sum(1 for _source, rows in loaded if rows)
+    n_recommended = sum(1 for row in listed if row["recommended"])
+    return {
+        "kind": "stored_scores",
+        "n": len(loaded),
+        "n_with_scores": n_with,
+        "n_without_scores": len(loaded) - n_with,
+        "n_listed": len(listed),
+        "n_recommended": n_recommended,
+        "n_not_recommended": len(listed) - n_recommended,
+        "by_brief": _ranked_named_counts([_bucket_name(row.get("brief_id")) for row in listed], "brief_id"),
+        "by_channel": _ranked_named_counts([_bucket_name(row.get("channel")) for row in listed], "channel"),
+        "by_variant": _ranked_named_counts([_bucket_name(row.get("variant")) for row in listed], "variant"),
+        "filters": {
+            "run": run_id,
+            "version": version,
+            "draft": draft,
+            "variant": variant,
+            "channel": channel,
+            "brief": brief,
+        },
+        "skipped": skipped,
+        "scores": listed,
+        "note": OFFLINE_SCORE_NOTE,
+        "not_business_conversion": True,
+    }
+
+
+def _stored_score_rows(out: Path, source: dict[str, Any]) -> list[dict[str, Any]]:
+    directory = version_dir(out, str(source["run_id"]), str(source["version"]))
+    entries = _optional_list(_read_optional_json(directory / "scores.json"), "drafts")
+    if entries is None:
+        return []
+    drafts_index = _index_by_id(
+        _optional_list(_read_optional_json(directory / "drafts.json"), "drafts"),
+        "id",
+    )
+    stored_variants = source.get("variant_scores")
+    variant_index = _index_by_id(
+        stored_variants if isinstance(stored_variants, list) else None,
+        "draft_id",
+    )
+    rows: list[dict[str, Any]] = []
+    for entry in entries:
+        if isinstance(entry, dict):
+            rows.append(_stored_score_row(source, entry, drafts_index, variant_index))
+    return rows
+
+
+def _stored_score_row(
+    source: dict[str, Any],
+    entry: dict[str, Any],
+    drafts_index: dict[str, dict[str, Any]],
+    variant_index: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    draft_id = _finding_text(entry.get("draft_id"))
+    numbers = _copied_score_numbers(entry)
+    best_id = source.get("best_draft_id")
+    return {
+        "run_id": source["run_id"],
+        "brief_id": source["brief_id"],
+        "version": source["version"],
+        "draft_id": draft_id,
+        "variant": _score_meta_text(entry, "variant", draft_id, drafts_index, variant_index),
+        "angle": _score_meta_text(entry, "angle", draft_id, drafts_index, variant_index),
+        "selling_point_accuracy": numbers["selling_point_accuracy"],
+        "channel_fit": numbers["channel_fit"],
+        "compliance": numbers["compliance"],
+        "readability": numbers["readability"],
+        "overall": numbers["overall"],
+        "recommended": isinstance(best_id, str) and draft_id == best_id,
+        "channel": source["channel"],
+        "channel_label": source["channel_label"],
+    }
+
+
+def _score_meta_text(
+    entry: dict[str, Any],
+    field: str,
+    draft_id: str | None,
+    drafts_index: dict[str, dict[str, Any]],
+    variant_index: dict[str, dict[str, Any]],
+) -> str | None:
+    stored = _finding_text(entry.get(field))
+    if stored is not None:
+        return stored
+    if draft_id is None:
+        return None
+    for index in (drafts_index, variant_index):
+        fallback = index.get(draft_id)
+        if not isinstance(fallback, dict):
+            continue
+        text = _finding_text(fallback.get(field))
+        if text is not None:
+            return text
+    return None
+
+
+def _copied_score_numbers(entry: dict[str, Any]) -> dict[str, int | float | None]:
+    """Copy stored overall and dimension scores. Never recompute them.
+
+    The score object is preferred. When it is missing, the same fields are
+    read from the entry itself: dimensions.<key>.score when that object is
+    present, otherwise the four dimension keys already stored on the entry.
+    """
+    score = entry.get("score")
+    source = score if isinstance(score, dict) else entry
+    nested = _score_dimensions(source)
+    values: dict[str, int | float | None] = {}
+    for key, _label in DIMENSIONS:
+        if nested is not None:
+            values[key] = _stored_number(nested.get(key))
+        else:
+            values[key] = _stored_number(source.get(key))
+    values["overall"] = _stored_number(source.get("overall"))
+    return values
+
+
 def _finding_source_from_row(row: dict[str, Any]) -> dict[str, str]:
     return {
         "run_id": str(row["run_id"]),

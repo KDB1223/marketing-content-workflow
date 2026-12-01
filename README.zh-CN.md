@@ -25,6 +25,7 @@ python3 -m mcw list-findings
 python3 -m mcw list-drafts
 python3 -m mcw show
 python3 -m mcw facts
+python3 -m mcw scores
 ```
 
 产物在 `.mcw/runs/demo-sunscreen/`。Mock 写出的小红书变体 A 是这样的：
@@ -101,6 +102,7 @@ flowchart LR
 | `mcw list-drafts [run]` | 列出已保存的全部文案变体、离线总分和清单状态，含未推荐稿 |
 | `mcw show [run]` | 打印已保存文案正文、离线维度分、清单发现和确认状态 |
 | `mcw facts [run]` | 列出已保存的 extracted.json 事实清单，不重新抽取 |
+| `mcw scores [run]` | 列出已保存的 scores.json 维度分，含未推荐稿，不重算 |
 
 每个命令都可以加 `--json`。`--variants` 取 1 到 5。run id 只能是一段路径名。
 
@@ -119,6 +121,8 @@ flowchart LR
 `mcw show` 是这份目录的正文视图。它打印已经保存的文案、已经保存的维度分、已经保存的清单发现，以及已经保存的确认结果，不会重新计算。默认扫描每条运行的最新版本，选版规则和 `mcw list-runs` 相同（版本号最大；并列时保留更靠后的那条）。`mcw show <run> [--version v1]` 只读一个版本。它先读 `manifest.json` 和 `versions.json`，再读该版本的 `drafts.json`，按文件顺序走过每一份草稿，不限于 `best_draft_id`。`scores.json` 和 `checklist.json` 能读到时，按草稿 id 拼上已保存的离线分、维度分和清单发现。确认状态来自版本索引（`approval_status`，以及已经记下的审阅人、备注和草稿 id），索引缺了某一项、而 `approval.json` 又能读到时，用文件里的值补上。分数、清单或确认文件缺失、读不出来时，这一行仍然保留，对应字段留空。`drafts.json` 缺失或里面没有列表时，回退和 `mcw list-drafts` 相同：先用 `scores.json` 里的 `drafts`，再退到版本索引上的 `variant_scores`。这种回退通常没有正文，`text` 留空，不会编一句文案。`--draft`、`--variant`、`--brief` 都是精确匹配。`--channel` 接受规范渠道 id（`xiaohongshu`）、中文渠道名（`小红书`），或 `CHANNEL_ALIASES` 里的别名（例如 `xhs`）。旧索引没有渠道时是 `unknown`，只匹配 `unknown`。这些条件同时生效。没有命中时打印 `没有文案`，退出码仍是 0。加载到的版本里本来就没有文案时，也是这一行。无效运行目录记入 skipped，文本模式在 stderr 打印 `跳过无效运行目录`，命令仍退出 0。有文案和没有文案的运行数在过滤之前就算好；`listed`、推荐与否、`by_brief`、`by_channel`、`by_variant` 只统计过滤后剩下的行。它不调用模型，不重算量表，不重跑风险规则，也不写文件。总分和维度分都是已保存的离线内容分，不是投放转化率。
 
 `mcw facts` 清点选中版本里已经保存的事实清单，也就是生成器当时被允许使用的 `extracted.json`。它不打开 `briefs/` 里的原文。默认扫描每条运行的最新版本，选版规则和 `mcw list-runs` 相同（版本号最大；并列时保留更靠后的那条）。`mcw facts <run> [--version v1]` 只读一个版本。它先读 `manifest.json` 和 `versions.json`，再读该版本的 `extracted.json`。文件缺失、读不出来，或根节点不是对象时，这次运行仍然算在加载数里，记为没有事实清单，不会编一份。`extracted.json` 里的 `brief_id` 是非空字符串时，行上显示这一份；否则用索引里的 Brief id。`--brief` 精确匹配索引上的 Brief id，和 `mcw list-drafts` 用的是同一个字段。`--channel` 接受规范渠道 id（`xiaohongshu`）、中文渠道名（`小红书`），或 `CHANNEL_ALIASES` 里的别名（例如 `xhs`）。旧索引没有渠道时是 `unknown`，只匹配 `unknown`。这些条件同时生效。没有命中时打印 `没有事实清单`，退出码仍是 0。加载到的版本里本来就没有可用事实清单时，也是这一行。无效运行目录记入 skipped，文本模式在 stderr 打印 `跳过无效运行目录`，命令仍退出 0。有事实清单和没有事实清单的运行数在过滤之前就算好；`listed`、`by_brief`、`by_channel` 只统计过滤后剩下的行。它不调用模型，不重新抽取，不重算量表，不重跑风险规则，也不写文件。这些行是已保存的事实清单，不是重新抽取，不是离线内容分，也不是投放转化率。
+
+`mcw scores` 清点选中版本里已经写进 `scores.json` 的维度分，包括没有被推荐的草稿。它只读存档，不是 `mcw score --run` 那种重算。默认扫描每条运行的最新版本，选版规则和 `mcw list-runs` 相同（版本号最大；并列时保留更靠后的那条）。`mcw scores <run> [--version v1]` 只读一个版本。它先读 `manifest.json` 和 `versions.json`，再读该版本的 `scores.json`，按文件顺序走过每一条草稿，不限于 `best_draft_id`。变体和角度优先用这条分数记录自己的字符串；缺了的字段先到 `drafts.json` 补，再到版本索引的 `variant_scores`，都没有就留空，不会编一个。`scores.json` 缺失、读不出来、根节点不是对象，或没有 `drafts` 列表时，这次运行仍然算在加载数里，不增加分数行。不是对象的条目会跳过。只有有限的整数或浮点数会原样抄下来；`overall` 不会用四个维度重算，维度也不会用正文重算。优先读每条上的 `score` 对象（`overall` 和 `dimensions.<key>.score`，四个键是卖点准确、渠道适配、合规、可读性）。没有 `score` 对象时，如果这些字段已经平铺在条目上，也按存下来的值读。`recommended` 为真，当且仅当草稿 id 等于版本索引上的 `best_draft_id`。`--draft`、`--variant`、`--brief` 都是精确匹配。`--brief` 匹配索引上的 Brief id，和 `mcw list-drafts` 用的是同一个字段。`--channel` 接受规范渠道 id（`xiaohongshu`）、中文渠道名（`小红书`），或 `CHANNEL_ALIASES` 里的别名（例如 `xhs`）。旧索引没有渠道时是 `unknown`，只匹配 `unknown`。这些条件同时生效。没有命中时打印 `没有分数`，退出码仍是 0。加载到的分数里本来就没有草稿行时，也是这一行。无效运行目录记入 skipped，文本模式在 stderr 打印 `跳过无效运行目录`，命令仍退出 0。有分数和没有分数的运行数在过滤之前就算好；`listed`、推荐与否、`by_brief`、`by_channel`、`by_variant` 只统计过滤后剩下的行。它不调用模型，不重算量表，不重跑风险规则，不为了打分去读 Brief 文件，也不写文件。这些数字是已保存的离线内容分，不是投放转化率。
 
 ## 五则中文 Brief
 
@@ -167,6 +171,6 @@ python3 -m pip install -e ".[dev]"
 pytest -q
 ```
 
-GitHub Actions 在 Python 3.11 和 3.12 上跑 pytest，再跑一遍 `mcw run --mock`、`mcw score --fixtures`、`mcw list-versions`、`mcw compare`、`mcw list-briefs`、`mcw list-runs`、`mcw stats`、`mcw failures`、`mcw list-findings`、`mcw list-drafts`、`mcw show` 和 `mcw facts`。贡献方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+GitHub Actions 在 Python 3.11 和 3.12 上跑 pytest，再跑一遍 `mcw run --mock`、`mcw score --fixtures`、`mcw list-versions`、`mcw compare`、`mcw list-briefs`、`mcw list-runs`、`mcw stats`、`mcw failures`、`mcw list-findings`、`mcw list-drafts`、`mcw show`、`mcw facts` 和 `mcw scores`。贡献方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 [MIT](LICENSE)

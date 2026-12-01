@@ -15,6 +15,7 @@ from mcw.store import (
     inventory_facts,
     inventory_failures,
     inventory_findings,
+    inventory_scores,
     list_saved_runs,
     show_drafts,
     summarize_saved_runs,
@@ -3139,3 +3140,725 @@ def test_inventory_facts_named_run_errors(tmp_path: Path) -> None:
     assert payload["n_without_facts"] == 1
     assert payload["facts"] == []
     assert payload["skipped"] == []
+
+
+_SCORE_ROW_KEYS = [
+    "run_id",
+    "brief_id",
+    "version",
+    "draft_id",
+    "variant",
+    "angle",
+    "selling_point_accuracy",
+    "channel_fit",
+    "compliance",
+    "readability",
+    "overall",
+    "recommended",
+    "channel",
+    "channel_label",
+]
+
+
+def _forbid_scores_recompute(*_args: object, **_kwargs: object) -> None:
+    raise AssertionError("scores must not recompute the rubric or call a model")
+
+
+def _patch_scores_boundaries(monkeypatch: pytest.MonkeyPatch) -> None:
+    extract_module = importlib.import_module("mcw.stages.extract")
+    monkeypatch.setattr(extract_module, "extract", _forbid_scores_recompute)
+    monkeypatch.setattr("mcw.pipeline.extract", _forbid_scores_recompute)
+    monkeypatch.setattr("mcw.schema.load_brief", _forbid_scores_recompute)
+    monkeypatch.setattr("mcw.models.ExtractedFacts.from_dict", _forbid_scores_recompute)
+    monkeypatch.setattr("mcw.scoring.rubric.score_text", _forbid_scores_recompute)
+    monkeypatch.setattr("mcw.store.score_text_card", _forbid_scores_recompute)
+    monkeypatch.setattr("mcw.risk.rules.run_rules", _forbid_scores_recompute)
+    monkeypatch.setattr("mcw.textutil.char_count", _forbid_scores_recompute)
+    monkeypatch.setattr("urllib.request.urlopen", _forbid_scores_recompute)
+
+
+def test_inventory_scores_empty(tmp_path: Path) -> None:
+    payload = inventory_scores(tmp_path / "missing")
+    assert payload["scores"] == []
+    assert payload["skipped"] == []
+    assert payload["n"] == 0
+    assert payload["n_with_scores"] == 0
+    assert payload["n_without_scores"] == 0
+    assert payload["n_listed"] == 0
+    assert payload["n_recommended"] == 0
+    assert payload["n_not_recommended"] == 0
+    assert payload["by_brief"] == []
+    assert payload["by_channel"] == []
+    assert payload["by_variant"] == []
+    assert payload["filters"] == {
+        "run": None,
+        "version": None,
+        "draft": None,
+        "variant": None,
+        "channel": None,
+        "brief": None,
+    }
+    assert list(payload) == [
+        "kind",
+        "n",
+        "n_with_scores",
+        "n_without_scores",
+        "n_listed",
+        "n_recommended",
+        "n_not_recommended",
+        "by_brief",
+        "by_channel",
+        "by_variant",
+        "filters",
+        "skipped",
+        "scores",
+        "note",
+        "not_business_conversion",
+    ]
+    assert payload["kind"] == "stored_scores"
+    assert payload["note"] == OFFLINE_SCORE_NOTE
+    assert "转化率" in payload["note"]
+    assert payload["not_business_conversion"] is True
+
+
+def test_inventory_scores_lists_every_draft_and_keeps_counts_under_filters(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_scores_boundaries(monkeypatch)
+
+    out = tmp_path / "out"
+    _save(
+        out,
+        "zzz",
+        "coffee-wechat",
+        [
+            _version(
+                "v1",
+                overall_score=11,
+                best_draft_id="old-a",
+                created_at="2024-01-01T00:00:00+00:00",
+                channel="wechat",
+                channel_label="微信公众号",
+            ),
+            _version(
+                "v2",
+                overall_score=100,
+                best_draft_id="z-a",
+                created_at="2024-01-02T00:00:00+00:00",
+                channel="wechat",
+                channel_label="微信公众号",
+                variant_scores=[{"draft_id": "index-only", "variant": "Z", "overall": 1}],
+            ),
+        ],
+        channel="wechat",
+        channel_label="微信公众号",
+    )
+    _version_artifact(
+        out,
+        "zzz",
+        "v1",
+        "scores.json",
+        {"best_draft_id": "old-a", "drafts": [_stored_score("old-a", "A", "旧版", 11)]},
+    )
+    tampered = _stored_score(
+        "z-b",
+        "B",
+        "痛点",
+        99,
+        _dimension_scores({key: 10 for key, _label in DIMENSIONS}),
+    )
+    perfect = _stored_score(
+        "z-a",
+        "A",
+        "清单",
+        100,
+        _dimension_scores({key: 100 for key, _label in DIMENSIONS}),
+    )
+    _version_artifact(
+        out,
+        "zzz",
+        "v2",
+        "scores.json",
+        {
+            "best_draft_id": "z-b",
+            "drafts": ["skip", None, tampered, perfect, 4],
+        },
+    )
+    _write(
+        out / "runs" / "zzz" / "scores.json",
+        {"best_draft_id": "root-only", "drafts": [_stored_score("root-only", "A", "根目录", 1)]},
+    )
+    _save(
+        out,
+        "quiet",
+        "creditcard-official",
+        [_version("v1", overall_score=100, best_draft_id="q-a", created_at="2024-03-01T00:00:00+00:00")],
+    )
+    _save(
+        out,
+        "aaa",
+        "sunscreen-xhs",
+        [
+            _version(
+                "v1",
+                overall_score=100,
+                best_draft_id="a-a",
+                created_at="2024-05-01T00:00:00+00:00",
+                channel="xiaohongshu",
+                channel_label="小红书",
+            )
+        ],
+        channel="xiaohongshu",
+        channel_label="小红书",
+    )
+    partial = _stored_score(
+        "a-b",
+        "B",
+        "场景",
+        88,
+        _dimension_scores(
+            {
+                "selling_point_accuracy": 7,
+                "channel_fit": 80,
+                "compliance": 90,
+                "readability": 70,
+            }
+        ),
+    )
+    _version_artifact(
+        out,
+        "aaa",
+        "v1",
+        "scores.json",
+        {
+            "best_draft_id": "a-b",
+            "drafts": [
+                partial,
+                _stored_score(
+                    "a-a",
+                    "A",
+                    "痛点",
+                    100,
+                    _dimension_scores({key: 100 for key, _label in DIMENSIONS}),
+                ),
+            ],
+        },
+    )
+    _save(
+        out,
+        "bare",
+        "kidsnack-ecommerce",
+        [
+            _version(
+                "v1",
+                overall_score=50,
+                best_draft_id="bare-a",
+                created_at="2024-06-01T00:00:00+00:00",
+            )
+        ],
+    )
+    _version_artifact(
+        out,
+        "bare",
+        "v1",
+        "scores.json",
+        {
+            "drafts": [
+                _stored_score(
+                    "bare-a",
+                    "A",
+                    "简",
+                    50,
+                    _dimension_scores(
+                        {
+                            "selling_point_accuracy": 40,
+                            "channel_fit": 50,
+                            "compliance": 60,
+                            "readability": 70,
+                        }
+                    ),
+                )
+            ]
+        },
+    )
+    (out / "runs" / "empty-junk").mkdir(parents=True)
+
+    before = _tree(out)
+    payload = inventory_scores(out)
+    assert _tree(out) == before
+    assert payload["skipped"] == list_saved_runs(out)["skipped"] == ["empty-junk"]
+    assert payload["n"] == 4
+    assert payload["n_with_scores"] == 3
+    assert payload["n_without_scores"] == 1
+    assert payload["n_listed"] == 5
+    assert payload["n_recommended"] == 3
+    assert payload["n_not_recommended"] == 2
+    assert [row["draft_id"] for row in payload["scores"]] == ["z-b", "z-a", "a-b", "a-a", "bare-a"]
+    assert [row["run_id"] for row in payload["scores"]] == ["zzz", "zzz", "aaa", "aaa", "bare"]
+    assert all(list(row) == _SCORE_ROW_KEYS for row in payload["scores"])
+    weakened = payload["scores"][0]
+    assert weakened["version"] == "v2"
+    assert weakened["recommended"] is False
+    assert weakened["overall"] == 99
+    assert weakened["selling_point_accuracy"] == 10
+    assert weakened["channel_fit"] == 10
+    assert weakened["compliance"] == 10
+    assert weakened["readability"] == 10
+    assert weakened["overall"] != 10
+    assert weakened["variant"] == "B"
+    assert weakened["angle"] == "痛点"
+    assert weakened["brief_id"] == "coffee-wechat"
+    assert weakened["channel"] == "wechat"
+    assert weakened["channel_label"] == "微信公众号"
+    recommended = payload["scores"][1]
+    assert recommended["draft_id"] == "z-a"
+    assert recommended["recommended"] is True
+    assert recommended["overall"] == 100
+    stored_partial = payload["scores"][2]
+    assert stored_partial["recommended"] is False
+    assert stored_partial["selling_point_accuracy"] == 7
+    assert stored_partial["channel_fit"] == 80
+    assert stored_partial["compliance"] == 90
+    assert stored_partial["readability"] == 70
+    assert stored_partial["overall"] == 88
+    assert payload["scores"][3]["recommended"] is True
+    assert payload["scores"][3]["draft_id"] == "a-a"
+    assert payload["scores"][4]["channel"] == "unknown"
+    assert payload["scores"][4]["channel_label"] == "unknown"
+    assert payload["scores"][4]["recommended"] is True
+    dumped = json.dumps(payload["scores"], ensure_ascii=False)
+    assert "old-a" not in dumped
+    assert "root-only" not in dumped
+    assert "index-only" not in dumped
+    assert "q-a" not in dumped
+    assert payload["by_brief"] == [
+        {"brief_id": "coffee-wechat", "count": 2},
+        {"brief_id": "sunscreen-xhs", "count": 2},
+        {"brief_id": "kidsnack-ecommerce", "count": 1},
+    ]
+    assert payload["by_channel"] == [
+        {"channel": "wechat", "count": 2},
+        {"channel": "xiaohongshu", "count": 2},
+        {"channel": "unknown", "count": 1},
+    ]
+    assert payload["by_variant"] == [
+        {"variant": "A", "count": 3},
+        {"variant": "B", "count": 2},
+    ]
+    assert payload["note"] == OFFLINE_SCORE_NOTE
+    assert payload["not_business_conversion"] is True
+
+    filtered = inventory_scores(out, draft="a-b", variant="B", channel="xhs", brief="sunscreen-xhs")
+    assert [row["draft_id"] for row in filtered["scores"]] == ["a-b"]
+    assert filtered["n"] == payload["n"]
+    assert filtered["n_with_scores"] == payload["n_with_scores"]
+    assert filtered["n_without_scores"] == payload["n_without_scores"]
+    assert filtered["n_listed"] == 1
+    assert filtered["n_recommended"] == 0
+    assert filtered["n_not_recommended"] == 1
+    assert filtered["filters"]["draft"] == "a-b"
+    assert filtered["filters"]["variant"] == "B"
+    assert filtered["filters"]["channel"] == "xhs"
+    assert filtered["filters"]["brief"] == "sunscreen-xhs"
+    assert filtered["by_brief"] == [{"brief_id": "sunscreen-xhs", "count": 1}]
+
+    missed = inventory_scores(out, draft="a-b", variant="A")
+    assert missed["scores"] == []
+    assert missed["n_listed"] == 0
+    assert missed["n_with_scores"] == 3
+    assert missed["n_without_scores"] == 1
+    assert missed["n_recommended"] == 0
+    assert missed["by_variant"] == []
+
+    for channel in ("xhs", "小红书", "xiaohongshu", " XHS "):
+        matched = inventory_scores(out, channel=channel)
+        assert [row["draft_id"] for row in matched["scores"]] == ["a-b", "a-a"]
+        assert matched["n_with_scores"] == 3
+    unknown = inventory_scores(out, channel="unknown")
+    assert [row["draft_id"] for row in unknown["scores"]] == ["bare-a"]
+    assert unknown["n"] == 4
+    assert unknown["n_with_scores"] == 3
+
+    older = inventory_scores(out, run_id="zzz", version="v1")
+    assert older["n"] == 1
+    assert older["n_with_scores"] == 1
+    assert older["skipped"] == []
+    assert [row["draft_id"] for row in older["scores"]] == ["old-a"]
+    assert older["scores"][0]["version"] == "v1"
+    assert older["scores"][0]["recommended"] is True
+    assert older["filters"]["version"] == "v1"
+    latest = inventory_scores(out, run_id="zzz")
+    assert [row["draft_id"] for row in latest["scores"]] == ["z-b", "z-a"]
+    assert "old-a" not in json.dumps(latest["scores"], ensure_ascii=False)
+
+
+def test_inventory_scores_reads_stored_shapes_and_metadata_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_scores_boundaries(monkeypatch)
+
+    out = tmp_path / "out"
+    _save(
+        out,
+        "shapes",
+        "sunscreen-xhs",
+        [
+            _version(
+                "v1",
+                best_draft_id="wrapped",
+                created_at="2024-01-02T00:00:00+00:00",
+                channel="xiaohongshu",
+                channel_label="小红书",
+            )
+        ],
+        channel="xiaohongshu",
+        channel_label="小红书",
+    )
+    _version_artifact(
+        out,
+        "shapes",
+        "v1",
+        "scores.json",
+        {
+            "best_draft_id": "flat",
+            "drafts": [
+                {
+                    "draft_id": "wrapped",
+                    "variant": "W",
+                    "angle": "包裹",
+                    "overall": 5,
+                    "selling_point_accuracy": 9,
+                    "channel_fit": 9,
+                    "compliance": 9,
+                    "readability": 9,
+                    "score": {
+                        "overall": 77,
+                        "dimensions": {
+                            "selling_point_accuracy": {"label": "卖点准确", "score": 7},
+                        },
+                    },
+                },
+                {
+                    "draft_id": "flat",
+                    "variant": "F",
+                    "angle": "平铺",
+                    "overall": 41,
+                    "selling_point_accuracy": 11,
+                    "channel_fit": 22.5,
+                    "compliance": True,
+                    "readability": "60",
+                },
+                {
+                    "draft_id": "nested",
+                    "overall": 55,
+                    "selling_point_accuracy": 9,
+                    "dimensions": {
+                        "selling_point_accuracy": {"score": 50},
+                        "channel_fit": 60,
+                        "compliance": "nope",
+                        "readability": float("nan"),
+                    },
+                    "score": None,
+                },
+                {
+                    "draft_id": "bad",
+                    "variant": "Q",
+                    "angle": "坏数",
+                    "score": {
+                        "overall": float("nan"),
+                        "dimensions": {
+                            "selling_point_accuracy": {"score": float("inf")},
+                            "channel_fit": {"score": True},
+                            "compliance": {"score": "75"},
+                            "readability": {"score": None},
+                        },
+                    },
+                },
+                "skip",
+            ],
+        },
+    )
+    _version_artifact(
+        out,
+        "shapes",
+        "v1",
+        "drafts.json",
+        {
+            "drafts": [
+                {"id": "nested", "variant": "N", "angle": "嵌套"},
+                {"id": "decoy", "variant": "D", "angle": "不要用这段"},
+            ]
+        },
+    )
+    _save(
+        out,
+        "meta",
+        "coffee-wechat",
+        [
+            _version(
+                "v1",
+                best_draft_id="m-a",
+                created_at="2024-01-01T00:00:00+00:00",
+                channel="wechat",
+                channel_label="微信公众号",
+                variant_scores=[
+                    {"draft_id": "m-a", "variant": "Z", "angle": "索引角度", "overall": 1},
+                    {"draft_id": "m-c", "variant": "D", "overall": 15},
+                    {"draft_id": "index-only", "variant": "Z", "overall": 1},
+                ],
+            )
+        ],
+        channel="wechat",
+        channel_label="微信公众号",
+    )
+    _version_artifact(
+        out,
+        "meta",
+        "v1",
+        "scores.json",
+        {
+            "best_draft_id": "m-c",
+            "drafts": [
+                {"draft_id": "m-a", "score": {"overall": 80}},
+                {"draft_id": "m-b", "variant": "A", "score": {"overall": 70}},
+                {"draft_id": "m-c", "score": {"overall": 15}},
+                {"draft_id": "m-d", "variant": "", "angle": "", "score": {"overall": 1}},
+            ],
+        },
+    )
+    _version_artifact(
+        out,
+        "meta",
+        "v1",
+        "drafts.json",
+        {
+            "drafts": [
+                {"id": "m-a", "variant": "B", "angle": "痛点"},
+                {"id": "m-b", "variant": "NO", "angle": "清单"},
+                {"id": "m-d", "variant": "C", "angle": "不要用这段"},
+            ]
+        },
+    )
+    _write(
+        out / "runs" / "meta" / "drafts.json",
+        {"drafts": [{"id": "m-a", "variant": "ROOT", "angle": "根目录"}]},
+    )
+
+    payload = inventory_scores(out)
+    by_id = {row["draft_id"]: row for row in payload["scores"]}
+    assert list(by_id) == ["m-a", "m-b", "m-c", "m-d", "wrapped", "flat", "nested", "bad"]
+    wrapped = by_id["wrapped"]
+    assert wrapped["recommended"] is True
+    assert wrapped["overall"] == 77
+    assert wrapped["selling_point_accuracy"] == 7
+    assert wrapped["channel_fit"] is None
+    assert wrapped["compliance"] is None
+    assert wrapped["readability"] is None
+    assert wrapped["variant"] == "W"
+    flat = by_id["flat"]
+    assert flat["recommended"] is False
+    assert flat["overall"] == 41
+    assert flat["selling_point_accuracy"] == 11
+    assert flat["channel_fit"] == 22.5
+    assert flat["compliance"] is None
+    assert flat["readability"] is None
+    nested = by_id["nested"]
+    assert nested["overall"] == 55
+    assert nested["selling_point_accuracy"] == 50
+    assert nested["channel_fit"] == 60
+    assert nested["compliance"] is None
+    assert nested["readability"] is None
+    assert nested["variant"] == "N"
+    assert nested["angle"] == "嵌套"
+    bad = by_id["bad"]
+    assert bad["overall"] is None
+    assert bad["selling_point_accuracy"] is None
+    assert bad["channel_fit"] is None
+    assert bad["compliance"] is None
+    assert bad["readability"] is None
+    assert by_id["m-a"]["variant"] == "B"
+    assert by_id["m-a"]["angle"] == "痛点"
+    assert by_id["m-a"]["recommended"] is True
+    assert by_id["m-a"]["overall"] == 80
+    assert by_id["m-b"]["variant"] == "A"
+    assert by_id["m-b"]["angle"] == "清单"
+    assert by_id["m-b"]["recommended"] is False
+    assert by_id["m-c"]["variant"] == "D"
+    assert by_id["m-c"]["angle"] is None
+    assert by_id["m-c"]["overall"] == 15
+    assert by_id["m-c"]["recommended"] is False
+    assert by_id["m-d"]["variant"] == ""
+    assert by_id["m-d"]["angle"] == ""
+    rendered = json.dumps(payload["scores"], ensure_ascii=False)
+    assert "不要用这段" not in rendered
+    assert "index-only" not in rendered
+    assert "根目录" not in rendered
+    assert "ROOT" not in rendered
+
+
+def test_inventory_scores_missing_or_invalid_scores_json(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_scores_boundaries(monkeypatch)
+
+    out = tmp_path / "out"
+    _save(out, "missing", "sunscreen-xhs", [_version("v1", created_at="2024-01-01T00:00:00+00:00")])
+    _save(out, "broken", "sunscreen-xhs", [_version("v1", created_at="2024-01-02T00:00:00+00:00")])
+    broken = out / "runs" / "broken" / "versions" / "v1"
+    broken.mkdir(parents=True)
+    (broken / "scores.json").write_text("{", encoding="utf-8")
+    _save(out, "array", "sunscreen-xhs", [_version("v1", created_at="2024-01-03T00:00:00+00:00")])
+    array = out / "runs" / "array" / "versions" / "v1"
+    array.mkdir(parents=True)
+    (array / "scores.json").write_text("[]\n", encoding="utf-8")
+    _save(out, "nullish", "sunscreen-xhs", [_version("v1", created_at="2024-01-04T00:00:00+00:00")])
+    nullish = out / "runs" / "nullish" / "versions" / "v1"
+    nullish.mkdir(parents=True)
+    (nullish / "scores.json").write_text("null\n", encoding="utf-8")
+    _save(out, "text", "sunscreen-xhs", [_version("v1", created_at="2024-01-05T00:00:00+00:00")])
+    text = out / "runs" / "text" / "versions" / "v1"
+    text.mkdir(parents=True)
+    (text / "scores.json").write_text('"hello"\n', encoding="utf-8")
+    _save(out, "nolist", "sunscreen-xhs", [_version("v1", created_at="2024-01-06T00:00:00+00:00")])
+    _version_artifact(out, "nolist", "v1", "scores.json", {"drafts": {"draft_id": "nope"}})
+    _save(out, "empty", "sunscreen-xhs", [_version("v1", created_at="2024-01-07T00:00:00+00:00")])
+    _version_artifact(out, "empty", "v1", "scores.json", {"drafts": []})
+    _save(out, "skipped", "sunscreen-xhs", [_version("v1", created_at="2024-01-08T00:00:00+00:00")])
+    _version_artifact(out, "skipped", "v1", "scores.json", {"drafts": ["skip", 1, None]})
+    _save(out, "root-only", "coffee-wechat", [_version("v1", created_at="2024-01-09T00:00:00+00:00")])
+    _write(
+        out / "runs" / "root-only" / "scores.json",
+        {"drafts": [_stored_score("root-only", "A", "根目录", 1)]},
+    )
+    _save(
+        out,
+        "kept",
+        "kept-brief",
+        [
+            _version(
+                "v1",
+                best_draft_id="k-a",
+                created_at="2024-01-10T00:00:00+00:00",
+                channel="douyin",
+                channel_label="抖音",
+            )
+        ],
+        channel="douyin",
+        channel_label="抖音",
+    )
+    _version_artifact(
+        out,
+        "kept",
+        "v1",
+        "scores.json",
+        {"drafts": [_stored_score("k-a", "A", "钩子", 64)]},
+    )
+
+    payload = inventory_scores(out)
+    assert payload["n"] == 10
+    assert payload["n_with_scores"] == 1
+    assert payload["n_without_scores"] == 9
+    assert payload["n_listed"] == 1
+    assert [row["draft_id"] for row in payload["scores"]] == ["k-a"]
+    assert payload["scores"][0]["overall"] == 64
+    assert payload["scores"][0]["recommended"] is True
+    assert "root-only" not in json.dumps(payload["scores"], ensure_ascii=False)
+    assert "根目录" not in json.dumps(payload["scores"], ensure_ascii=False)
+
+
+def test_inventory_scores_channel_fallback_and_version_tie(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    _save(
+        out,
+        "from-manifest",
+        "fitness-douyin",
+        [_version("v1", best_draft_id="m-a", created_at="2024-01-01T00:00:00+00:00")],
+        channel="douyin",
+        channel_label="抖音",
+    )
+    _version_artifact(
+        out,
+        "from-manifest",
+        "v1",
+        "scores.json",
+        {"drafts": [_stored_score("m-a", "A", "钩子", 100)]},
+    )
+    _save(
+        out,
+        "tie",
+        "sunscreen-xhs",
+        [
+            _version(
+                "v2",
+                best_draft_id="tie-a",
+                created_at="2024-02-01T00:00:00+00:00",
+                channel="wechat",
+                channel_label="微信公众号",
+            ),
+            _version(
+                "v2",
+                best_draft_id="tie-b",
+                created_at="2024-03-01T00:00:00+00:00",
+                channel="xiaohongshu",
+                channel_label="小红书",
+            ),
+        ],
+        channel="wechat",
+        channel_label="微信公众号",
+    )
+    _version_artifact(
+        out,
+        "tie",
+        "v2",
+        "scores.json",
+        {
+            "best_draft_id": "tie-a",
+            "drafts": [
+                _stored_score("tie-a", "A", "先写", 40),
+                _stored_score("tie-b", "B", "后写", 90),
+            ],
+        },
+    )
+    fallback = inventory_scores(out, run_id="from-manifest")
+    assert fallback["scores"][0]["channel"] == "douyin"
+    assert fallback["scores"][0]["channel_label"] == "抖音"
+    assert inventory_scores(out, channel="抖音")["n_listed"] == 1
+    assert inventory_scores(out, channel="unknown", run_id="from-manifest")["scores"] == []
+
+    tied = inventory_scores(out, run_id="tie")
+    assert [row["draft_id"] for row in tied["scores"]] == ["tie-a", "tie-b"]
+    assert tied["scores"][0]["recommended"] is False
+    assert tied["scores"][1]["recommended"] is True
+    assert tied["scores"][0]["channel"] == "xiaohongshu"
+    assert tied["scores"][0]["channel_label"] == "小红书"
+    assert tied["scores"][0]["version"] == "v2"
+    scanned = inventory_scores(out)
+    tie_rows = [row for row in scanned["scores"] if row["run_id"] == "tie"]
+    assert tie_rows[0]["channel"] == "xiaohongshu"
+    assert tie_rows[1]["recommended"] is True
+    assert tie_rows[1]["overall"] == 90
+
+
+def test_inventory_scores_named_run_errors(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    _save(out, "sun", "sunscreen-xhs", [_version("v1", best_draft_id="s-a", created_at="2024-01-01T00:00:00+00:00")])
+    with pytest.raises(MCWError, match="找不到运行"):
+        inventory_scores(out, run_id="missing")
+    with pytest.raises(MCWError, match="版本索引里没有 v9"):
+        inventory_scores(out, run_id="sun", version="v9")
+    with pytest.raises(MCWError, match="版本号不合法"):
+        inventory_scores(out, run_id="sun", version="latest")
+    with pytest.raises(MCWError, match="--version 需要同时提供 run id"):
+        inventory_scores(out, version="v1")
+    payload = inventory_scores(out, run_id="sun")
+    assert payload["n"] == 1
+    assert payload["n_with_scores"] == 0
+    assert payload["n_without_scores"] == 1
+    assert payload["scores"] == []
+    assert payload["skipped"] == []
+    assert payload["kind"] == "stored_scores"
+    assert payload["note"] == OFFLINE_SCORE_NOTE
+    assert payload["not_business_conversion"] is True
