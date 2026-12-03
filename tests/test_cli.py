@@ -8,7 +8,7 @@ import pytest
 
 from mcw.cli import main
 from mcw.scoring.rubric import DIMENSIONS, OFFLINE_SCORE_NOTE
-from mcw.store import FACTS_INVENTORY_NOTE, FINDINGS_INVENTORY_NOTE
+from mcw.store import APPROVALS_INVENTORY_NOTE, FACTS_INVENTORY_NOTE, FINDINGS_INVENTORY_NOTE
 
 
 def test_offline_commands(briefs_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -3718,3 +3718,671 @@ def _write_score_run(
         (version_dir / "scores.json").write_text(raw_scores, encoding="utf-8")
     elif scores is not None:
         _write_json(version_dir / "scores.json", scores)
+
+
+def test_approvals_empty(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "empty"
+    code = main(["approvals", "--out", str(out)])
+    assert code == 0
+    captured = capsys.readouterr()
+    assert "没有确认" in captured.out
+    assert "approvals runs=0 listed=0 pending=0 approved=0 rejected=0 other=0" in captured.out
+    assert "by_brief: —" in captured.out
+    assert "by_status: —" in captured.out
+    assert "by_channel: —" in captured.out
+    assert f"note: {APPROVALS_INVENTORY_NOTE}" in captured.out
+    assert "转化率" in captured.out
+    assert "发布闸门" in captured.out
+    assert captured.err == ""
+
+    code = main(["approvals", "--out", str(out), "--json"])
+    assert code == 0
+    raw = capsys.readouterr().out
+    assert "审阅记录" in raw
+    payload = json.loads(raw)
+    assert payload["approvals"] == []
+    assert payload["skipped"] == []
+    assert payload["n"] == 0
+    assert payload["n_listed"] == 0
+    assert payload["n_pending"] == 0
+    assert payload["n_approved"] == 0
+    assert payload["n_rejected"] == 0
+    assert payload["n_other"] == 0
+    assert payload["kind"] == "stored_approvals"
+    assert payload["note"] == APPROVALS_INVENTORY_NOTE
+    assert payload["not_business_conversion"] is True
+
+    junk_only = tmp_path / "junk-only"
+    (junk_only / "runs" / "nope").mkdir(parents=True)
+    code = main(["approvals", "--out", str(junk_only)])
+    assert code == 0
+    captured = capsys.readouterr()
+    assert "没有确认" in captured.out
+    assert "nope" not in captured.out
+    assert "跳过无效运行目录: nope" in captured.err
+    assert "approvals runs=0 listed=0 pending=0 approved=0 rejected=0 other=0" in captured.out
+    assert f"note: {APPROVALS_INVENTORY_NOTE}" in captured.out
+
+
+def test_approvals_help(capsys: pytest.CaptureFixture[str]) -> None:
+    code = main(["approvals", "--help"])
+    assert code == 0
+    text = capsys.readouterr().out
+    assert "--out" in text
+    assert "--json" in text
+    assert "--version" in text
+    assert "--status" in text
+    assert "--reviewer" in text
+    assert "--draft" in text
+    assert "--channel" in text
+    assert "--brief" in text
+    assert "只读" in text
+    assert "不改写确认" in text
+    assert "不调用模型" in text
+    assert "pending" in text
+
+    code = main(["--help"])
+    assert code == 0
+    assert "approvals" in capsys.readouterr().out
+
+
+def test_approvals_named_missing_run_exits_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "out"
+    _write_approval_run(
+        out,
+        "sun",
+        "sunscreen-xhs",
+        "2024-01-01T00:00:00+00:00",
+        "xiaohongshu",
+        "小红书",
+        {"approval_status": "pending"},
+        {"status": "pending", "reviewer": None, "comment": None, "draft_id": None, "decided_at": None, "source": "stub"},
+    )
+    code = main(["approvals", "missing-run", "--out", str(out)])
+    assert code == 2
+    assert "找不到运行" in capsys.readouterr().err
+
+    code = main(["approvals", "sun", "--version", "v9", "--out", str(out)])
+    assert code == 2
+    assert "版本索引里没有 v9" in capsys.readouterr().err
+
+    code = main(["approvals", "--version", "v1", "--out", str(out)])
+    assert code == 2
+    assert "--version 需要同时提供 run id" in capsys.readouterr().err
+
+    broken = out / "runs" / "broken"
+    broken.mkdir()
+    (broken / "manifest.json").write_text("{", encoding="utf-8")
+    (broken / "versions.json").write_text("{", encoding="utf-8")
+    code = main(["approvals", "broken", "--out", str(out)])
+    assert code == 2
+    assert "无法读取" in capsys.readouterr().err
+
+
+def test_approvals_text_json_and_filters(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "out"
+    _write_approval_run(
+        out,
+        "zzz",
+        "coffee-wechat",
+        "2024-01-01T00:00:00+00:00",
+        "wechat",
+        "微信公众号",
+        {"approval_status": "pending"},
+        {
+            "status": "pending",
+            "reviewer": None,
+            "comment": None,
+            "draft_id": None,
+            "decided_at": None,
+            "source": "stub",
+        },
+    )
+    _write_approval_run(
+        out,
+        "rej",
+        "creditcard-official",
+        "2024-02-01T00:00:00+00:00",
+        "official_site",
+        "官网",
+        {
+            "approval_status": "rejected",
+            "approval_reviewer": "周宁",
+            "reviewer": "提交人",
+            "approval_comment": "语气太满",
+            "comment": "版本备注",
+            "approved_draft_id": "r-a",
+        },
+        {
+            "status": "approved",
+            "reviewer": "文件审阅",
+            "comment": "文件里的话",
+            "draft_id": "file-draft",
+            "decided_at": "2024-02-02T00:00:00+00:00",
+            "source": "examples/approval-rejected.json",
+        },
+    )
+    _write_approval_run(
+        out,
+        "bad",
+        "coffee-wechat",
+        "2024-03-01T00:00:00+00:00",
+        "wechat",
+        "微信公众号",
+        {"approval_status": "pending"},
+        raw_approval="{",
+    )
+    _write_approval_run(
+        out,
+        "blank",
+        "fitness-douyin",
+        "2024-04-01T00:00:00+00:00",
+        "douyin",
+        "抖音",
+        {
+            "approval_status": "approved",
+            "reviewer": "提交人",
+            "approval_reviewer": "",
+            "comment": "版本备注",
+            "approval_comment": "",
+            "approved_draft_id": "",
+            "draft_id": "index-draft",
+            "decided_at": "",
+        },
+        {
+            "status": "rejected",
+            "reviewer": "林可",
+            "comment": "文件里的话 带空格",
+            "draft_id": "file-draft",
+            "decided_at": "2024-04-02T00:00:00+00:00",
+            "source": "hand.json",
+        },
+    )
+    _write_approval_run(
+        out,
+        "aaa",
+        "sunscreen-xhs",
+        "2024-05-01T00:00:00+00:00",
+        "xiaohongshu",
+        "小红书",
+        {
+            "approval_status": "approved",
+            "reviewer": "提交人",
+            "approval_reviewer": "林可",
+            "comment": "版本备注",
+            "approval_comment": "索引意见 带空格",
+            "approved_draft_id": "a-a",
+        },
+        {
+            "status": "approved",
+            "reviewer": "文件审阅",
+            "comment": "卖点没有越出事实清单，声明还在，可以发布。",
+            "draft_id": "A",
+            "decided_at": "2024-05-02T00:00:00+00:00",
+            "source": "examples/approval-approved.json",
+        },
+    )
+    _write_approval_run(
+        out,
+        "indexonly",
+        "kidsnack-ecommerce",
+        "2024-06-01T00:00:00+00:00",
+        None,
+        None,
+        {
+            "approval_status": "needs-edit",
+            "reviewer": "索引人",
+            "comment": "只在索引",
+            "approved_draft_id": "i-a",
+        },
+    )
+    (out / "runs" / "nope").mkdir(parents=True)
+    (out / "runs" / "zzz" / "versions" / "v1" / "drafts.json").write_text(
+        json.dumps({"drafts": [{"id": "z-a", "text": "咖啡正文不该出现"}]}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    before = _snapshot(out)
+    code = main(["approvals", "--out", str(out)])
+    assert code == 0
+    assert _snapshot(out) == before
+    captured = capsys.readouterr()
+    assert "跳过无效运行目录: nope" in captured.err
+    text = captured.out
+    assert "没有确认" not in text
+    assert "咖啡正文不该出现" not in text
+    assert "卖点准确" not in text
+    assert (
+        "zzz | coffee-wechat | v1 | 微信公众号 | pending | — | draft — | decided — | stub | —"
+    ) in text
+    assert (
+        "rej | creditcard-official | v1 | 官网 | rejected | 周宁 | draft r-a | "
+        "decided 2024-02-02T00:00:00+00:00 | examples/approval-rejected.json | 语气太满"
+    ) in text
+    assert (
+        "bad | coffee-wechat | v1 | 微信公众号 | pending | — | draft — | decided — | — | —"
+    ) in text
+    assert (
+        "blank | fitness-douyin | v1 | 抖音 | approved | — | draft — | decided — | hand.json | —"
+    ) in text
+    assert (
+        "aaa | sunscreen-xhs | v1 | 小红书 | approved | 林可 | draft a-a | "
+        "decided 2024-05-02T00:00:00+00:00 | examples/approval-approved.json | 索引意见 带空格"
+    ) in text
+    assert (
+        "indexonly | kidsnack-ecommerce | v1 | unknown | needs-edit | 索引人 | draft i-a | decided — | — | 只在索引"
+    ) in text
+    assert text.index("zzz |") < text.index("rej |") < text.index("bad |")
+    assert text.index("bad |") < text.index("blank |") < text.index("aaa |") < text.index("indexonly |")
+    assert "文件审阅" not in text
+    assert "文件里的话" not in text
+    assert "提交人" not in text
+    assert "版本备注" not in text
+    assert "file-draft" not in text
+    assert "2024-04-02" not in text
+    assert "approvals runs=6 listed=6 pending=2 approved=2 rejected=1 other=1" in text
+    assert "by_brief: coffee-wechat 2, creditcard-official 1, fitness-douyin 1, kidsnack-ecommerce 1, sunscreen-xhs 1" in text
+    assert "by_status: approved 2, pending 2, needs-edit 1, rejected 1" in text
+    assert "by_channel: wechat 2, douyin 1, official_site 1, unknown 1, xiaohongshu 1" in text
+    assert f"note: {APPROVALS_INVENTORY_NOTE}" in text
+    assert "转化率" in text
+    assert "发布闸门" in text
+
+    code = main(["approvals", "--out", str(out), "--json"])
+    assert code == 0
+    raw = capsys.readouterr()
+    assert raw.err == ""
+    assert "审阅记录" in raw.out
+    payload = json.loads(raw.out)
+    assert payload["kind"] == "stored_approvals"
+    assert payload["n"] == 6
+    assert payload["n_listed"] == 6
+    assert payload["n_pending"] == 2
+    assert payload["n_approved"] == 2
+    assert payload["n_rejected"] == 1
+    assert payload["n_other"] == 1
+    assert payload["skipped"] == ["nope"]
+    assert payload["not_business_conversion"] is True
+    assert payload["note"] == APPROVALS_INVENTORY_NOTE
+    assert payload["filters"]["run"] is None
+    assert payload["filters"]["version"] is None
+    assert payload["filters"]["status"] is None
+    assert [row["run_id"] for row in payload["approvals"]] == [
+        "zzz",
+        "rej",
+        "bad",
+        "blank",
+        "aaa",
+        "indexonly",
+    ]
+    blank = payload["approvals"][3]
+    assert blank["reviewer"] == ""
+    assert blank["comment"] == ""
+    assert blank["approved_draft_id"] == ""
+    assert blank["decided_at"] == ""
+    assert blank["approval_status"] == "approved"
+    assert blank["approval_source"] == "hand.json"
+    approved = payload["approvals"][4]
+    assert approved["reviewer"] == "林可"
+    assert approved["comment"] == "索引意见 带空格"
+    assert approved["approved_draft_id"] == "a-a"
+    assert approved["approval_source"] == "examples/approval-approved.json"
+    assert approved["decided_at"] == "2024-05-02T00:00:00+00:00"
+    assert "overall" not in approved
+    assert "text" not in approved
+    assert "selling_point_accuracy" not in approved
+    unread = payload["approvals"][2]
+    assert unread["approval_status"] == "pending"
+    assert unread["approval_source"] is None
+    assert unread["decided_at"] is None
+    missing = payload["approvals"][5]
+    assert missing["approval_status"] == "needs-edit"
+    assert missing["channel"] == "unknown"
+    assert missing["approval_source"] is None
+    assert missing["decided_at"] is None
+
+    code = main(
+        [
+            "approvals",
+            "--status",
+            "approved",
+            "--reviewer",
+            "林可",
+            "--draft",
+            "a-a",
+            "--channel",
+            "xhs",
+            "--brief",
+            "sunscreen-xhs",
+            "--out",
+            str(out),
+        ]
+    )
+    assert code == 0
+    filtered = capsys.readouterr().out
+    assert "aaa | sunscreen-xhs | v1 | 小红书 | approved | 林可 | draft a-a |" in filtered
+    assert "zzz |" not in filtered
+    assert "blank |" not in filtered
+    assert "indexonly |" not in filtered
+    assert "approvals runs=6 listed=1 pending=0 approved=1 rejected=0 other=0" in filtered
+    assert f"note: {APPROVALS_INVENTORY_NOTE}" in filtered
+
+    code = main(["approvals", "--status", "approved", "--reviewer", "林可", "--draft", "missing", "--out", str(out)])
+    assert code == 0
+    empty = capsys.readouterr().out
+    assert "没有确认" in empty
+    assert "approvals runs=6 listed=0 pending=0 approved=0 rejected=0 other=0" in empty
+    assert "by_brief: —" in empty
+    assert "by_status: —" in empty
+    assert f"note: {APPROVALS_INVENTORY_NOTE}" in empty
+
+    code = main(["approvals", "--status", "needs-edit", "--out", str(out), "--json"])
+    assert code == 0
+    odd = json.loads(capsys.readouterr().out)
+    assert [row["run_id"] for row in odd["approvals"]] == ["indexonly"]
+    assert odd["n"] == 6
+    assert odd["n_listed"] == 1
+    assert odd["n_other"] == 1
+    assert odd["n_pending"] == 0
+
+    code = main(["approvals", "--status", "not-a-real-status", "--out", str(out)])
+    assert code == 0
+    unknown_status = capsys.readouterr().out
+    assert "没有确认" in unknown_status
+    assert "approvals runs=6 listed=0 pending=0 approved=0 rejected=0 other=0" in unknown_status
+
+    code = main(["approvals", "--channel", "unknown", "--out", str(out), "--json"])
+    assert code == 0
+    unknown = json.loads(capsys.readouterr().out)
+    assert [row["run_id"] for row in unknown["approvals"]] == ["indexonly"]
+    assert unknown["n"] == 6
+    assert unknown["n_listed"] == 1
+    assert unknown["approvals"][0]["channel"] == "unknown"
+
+
+def test_approvals_selects_latest_version(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "out"
+    run = out / "runs" / "sun"
+    for version, reviewer, status in (("v1", "旧审阅", "pending"), ("v2", "林可", "approved")):
+        directory = run / "versions" / version
+        directory.mkdir(parents=True)
+        _write_json(
+            directory / "approval.json",
+            {
+                "status": status,
+                "reviewer": reviewer,
+                "comment": version,
+                "draft_id": "old-a" if version == "v1" else "new-a",
+                "decided_at": None if version == "v1" else "2024-02-02T00:00:00+00:00",
+                "source": "stub" if version == "v1" else "examples/approval-approved.json",
+            },
+        )
+    _write_json(
+        run / "manifest.json",
+        {"run_id": "sun", "brief_id": "sunscreen-xhs", "channel": "xiaohongshu", "channel_label": "小红书"},
+    )
+    _write_json(
+        run / "versions.json",
+        {
+            "run_id": "sun",
+            "versions": [
+                {
+                    "version": "v1",
+                    "created_at": "2024-01-01T00:00:00+00:00",
+                    "approval_status": "pending",
+                    "approval_reviewer": "旧审阅",
+                    "channel": "wechat",
+                    "channel_label": "微信公众号",
+                },
+                {
+                    "version": "v2",
+                    "created_at": "2024-02-01T00:00:00+00:00",
+                    "approval_status": "approved",
+                    "approval_reviewer": "林可",
+                    "approval_comment": "可以发布",
+                    "approved_draft_id": "new-a",
+                    "channel": "xiaohongshu",
+                    "channel_label": "小红书",
+                },
+            ],
+        },
+    )
+    _write_json(
+        run / "approval.json",
+        {
+            "status": "rejected",
+            "reviewer": "根目录",
+            "comment": "根目录不该出现",
+            "draft_id": "root-only",
+            "decided_at": "1999-01-01T00:00:00+00:00",
+            "source": "root-approval.json",
+        },
+    )
+    quiet = out / "runs" / "quiet"
+    quiet.mkdir(parents=True)
+    _write_json(quiet / "manifest.json", {"run_id": "quiet", "brief_id": "coffee-wechat"})
+    _write_json(
+        quiet / "versions.json",
+        {
+            "run_id": "quiet",
+            "versions": [
+                {
+                    "version": "v1",
+                    "created_at": "2024-03-01T00:00:00+00:00",
+                    "approval_status": "pending",
+                }
+            ],
+        },
+    )
+    _write_json(
+        quiet / "approval.json",
+        {
+            "status": "approved",
+            "reviewer": "根目录",
+            "comment": "根目录不该出现",
+            "draft_id": "root-only",
+            "decided_at": "1999-01-01T00:00:00+00:00",
+            "source": "root-approval.json",
+        },
+    )
+
+    code = main(["approvals", "--out", str(out)])
+    assert code == 0
+    text = capsys.readouterr().out
+    assert (
+        "sun | sunscreen-xhs | v2 | 小红书 | approved | 林可 | draft new-a | "
+        "decided 2024-02-02T00:00:00+00:00 | examples/approval-approved.json | 可以发布"
+    ) in text
+    assert "old-a" not in text
+    assert "旧审阅" not in text
+    assert "根目录不该出现" not in text
+    assert "root-only" not in text
+    assert "root-approval.json" not in text
+    assert "quiet | coffee-wechat | v1 | unknown | pending | — | draft — | decided — | — | —" in text
+    assert "approvals runs=2 listed=2 pending=1 approved=1 rejected=0 other=0" in text
+    assert f"note: {APPROVALS_INVENTORY_NOTE}" in text
+
+    code = main(["approvals", "sun", "--version", "v1", "--out", str(out), "--json"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["n"] == 1
+    assert payload["n_listed"] == 1
+    row = payload["approvals"][0]
+    assert row["version"] == "v1"
+    assert row["approval_status"] == "pending"
+    assert row["reviewer"] == "旧审阅"
+    assert row["approved_draft_id"] == "old-a"
+    assert row["approval_source"] == "stub"
+    assert row["decided_at"] is None
+    assert row["channel"] == "wechat"
+    assert row["channel_label"] == "微信公众号"
+    assert "new-a" not in json.dumps(payload["approvals"], ensure_ascii=False)
+    assert "根目录" not in json.dumps(payload["approvals"], ensure_ascii=False)
+
+
+def test_approvals_mock_run_lists_stored_approval_and_does_not_call_a_model(
+    briefs_dir: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("approvals must not call a model, load a brief, or rewrite confirmation")
+
+    out = tmp_path / "out"
+    approval = Path(__file__).parents[1] / "examples" / "approval-approved.json"
+    assert (
+        main(
+            [
+                "run",
+                str(briefs_dir / "sunscreen-xhs.yaml"),
+                "--mock",
+                "--run-id",
+                "demo-sunscreen",
+                "--out",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert (
+        main(
+            [
+                "run",
+                str(briefs_dir / "sunscreen-xhs.yaml"),
+                "--mock",
+                "--continue-run",
+                "demo-sunscreen",
+                "--reviewer",
+                "提交人",
+                "--comment",
+                "版本备注",
+                "--approval",
+                str(approval),
+                "--out",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    version_dir = out / "runs" / "demo-sunscreen" / "versions" / "v2"
+    approval_path = version_dir / "approval.json"
+    stored = json.loads(approval_path.read_text(encoding="utf-8"))
+    assert stored["status"] == "approved"
+    assert stored["reviewer"] == "林可"
+    assert stored["draft_id"] == "v2-a"
+    stored["reviewer"] = "被篡改的文件审阅"
+    stored["comment"] = "被篡改的文件备注"
+    stored["draft_id"] = "not-the-index"
+    stored["decided_at"] = "2099-01-01T00:00:00+00:00"
+    stored["source"] = "tampered-source"
+    approval_path.write_text(json.dumps(stored, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    history_path = out / "runs" / "demo-sunscreen" / "versions.json"
+    history = json.loads(history_path.read_text(encoding="utf-8"))
+    latest = history["versions"][-1]
+    assert latest["version"] == "v2"
+    assert latest["approved_draft_id"] == "v2-a"
+    latest["approval_reviewer"] = ""
+    latest["approval_comment"] = "索引备注赢了"
+    history_path.write_text(json.dumps(history, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    drafts = json.loads((version_dir / "drafts.json").read_text(encoding="utf-8"))
+    body = drafts["drafts"][0]["text"]
+    assert body
+    before = _snapshot(out)
+    extract_module = importlib.import_module("mcw.stages.extract")
+    confirm_module = importlib.import_module("mcw.stages.confirm")
+    monkeypatch.setattr(extract_module, "extract", fail)
+    monkeypatch.setattr(confirm_module, "confirm", fail)
+    monkeypatch.setattr("mcw.cli.extract", fail)
+    monkeypatch.setattr("mcw.pipeline.extract", fail)
+    monkeypatch.setattr("mcw.pipeline.confirm", fail)
+    monkeypatch.setattr("mcw.cli.load_brief", fail)
+    monkeypatch.setattr("mcw.schema.load_brief", fail)
+    monkeypatch.setattr("mcw.models.ExtractedFacts.from_dict", fail)
+    monkeypatch.setattr("mcw.cli.rescore_version", fail)
+    monkeypatch.setattr("mcw.cli.score_text", fail)
+    monkeypatch.setattr("mcw.store.score_text_card", fail)
+    monkeypatch.setattr("mcw.scoring.rubric.score_text", fail)
+    monkeypatch.setattr("mcw.risk.rules.run_rules", fail)
+    monkeypatch.setattr("mcw.textutil.char_count", fail)
+    monkeypatch.setattr("urllib.request.urlopen", fail)
+    code = main(["approvals", "--out", str(out)])
+    assert code == 0
+    assert _snapshot(out) == before
+    captured = capsys.readouterr()
+    text = captured.out
+    assert captured.err == ""
+    assert "没有确认" not in text
+    assert APPROVALS_INVENTORY_NOTE in text
+    assert "转化率" in text
+    assert "发布闸门" in text
+    assert "approvals runs=1 listed=1 pending=0 approved=1 rejected=0 other=0" in text
+    assert (
+        "demo-sunscreen | sunscreen-xhs | v2 | 小红书 | approved | — | draft v2-a | "
+        "decided 2099-01-01T00:00:00+00:00 | tampered-source | 索引备注赢了"
+    ) in text
+    assert "被篡改的文件审阅" not in text
+    assert "被篡改的文件备注" not in text
+    assert "not-the-index" not in text
+    assert "提交人" not in text
+    assert "版本备注" not in text
+    assert "林可" not in text
+    assert body not in text
+    assert "v1-a" not in text
+
+    code = main(["approvals", "--out", str(out), "--json"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["kind"] == "stored_approvals"
+    assert payload["not_business_conversion"] is True
+    assert payload["note"] == APPROVALS_INVENTORY_NOTE
+    assert payload["n"] == 1
+    assert payload["n_listed"] == 1
+    assert payload["n_approved"] == 1
+    row = payload["approvals"][0]
+    assert row["run_id"] == "demo-sunscreen"
+    assert row["version"] == "v2"
+    assert row["brief_id"] == "sunscreen-xhs"
+    assert row["approval_status"] == "approved"
+    assert row["reviewer"] == ""
+    assert row["comment"] == "索引备注赢了"
+    assert row["approved_draft_id"] == "v2-a"
+    assert row["decided_at"] == "2099-01-01T00:00:00+00:00"
+    assert row["approval_source"] == "tampered-source"
+    assert row["channel"] == "xiaohongshu"
+    assert "overall" not in row
+    assert "text" not in row
+
+
+def _write_approval_run(
+    out: Path,
+    run_id: str,
+    brief_id: str,
+    created_at: str,
+    channel: str | None,
+    channel_label: str | None,
+    record_extra: dict | None = None,
+    approval: object | None = None,
+    *,
+    raw_approval: str | None = None,
+) -> None:
+    run = out / "runs" / run_id
+    version_dir = run / "versions" / "v1"
+    version_dir.mkdir(parents=True, exist_ok=True)
+    manifest: dict = {"run_id": run_id, "brief_id": brief_id}
+    record: dict = {"version": "v1", "created_at": created_at}
+    if record_extra:
+        record.update(record_extra)
+    if channel is not None:
+        manifest["channel"] = channel
+        record["channel"] = channel
+    if channel_label is not None:
+        manifest["channel_label"] = channel_label
+        record["channel_label"] = channel_label
+    _write_json(run / "manifest.json", manifest)
+    _write_json(run / "versions.json", {"run_id": run_id, "versions": [record]})
+    if raw_approval is not None:
+        (version_dir / "approval.json").write_text(raw_approval, encoding="utf-8")
+    elif approval is not None:
+        _write_json(version_dir / "approval.json", approval)

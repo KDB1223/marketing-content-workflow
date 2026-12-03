@@ -26,6 +26,10 @@ FACTS_INVENTORY_NOTE = (
     "这些行来自已保存的 extracted.json，列出生成器当时可以使用的事实清单。"
     "它不是重新抽取，也不是离线内容分或真实投放转化率，也不能代替 A/B 实验或业务结果。"
 )
+APPROVALS_INVENTORY_NOTE = (
+    "这些行来自已保存的人工确认，读的是版本索引和 approval.json。"
+    "确认是审阅记录，不是发布闸门，也不是离线内容分或真实投放转化率，也不能代替 A/B 实验或业务结果。"
+)
 
 LATEST_FILES = (
     "brief.json",
@@ -558,6 +562,130 @@ def inventory_scores(
         "note": OFFLINE_SCORE_NOTE,
         "not_business_conversion": True,
     }
+
+
+def inventory_approvals(
+    out: Path,
+    run_id: str | None = None,
+    version: str | None = None,
+    *,
+    status: str | None = None,
+    reviewer: str | None = None,
+    draft: str | None = None,
+    channel: str | None = None,
+    brief: str | None = None,
+) -> dict[str, Any]:
+    """Inventory stored confirmation records for the selected versions.
+
+    Reads manifest.json and versions.json first, using the same latest-version
+    rule as list_saved_runs. Approval is version-level: one row per loaded
+    version, not per draft. Status, reviewer, comment, and approved_draft_id
+    come from _stored_approval (index strings win, including an empty string).
+    decided_at and approval_source are read from approval.json, unless the
+    version index already stores those strings. A missing, unreadable, or
+    non-object approval.json keeps the row and leaves the remaining fields
+    null. Filters are exact and combined. status matches the stored string,
+    including values other than pending, approved, and rejected. draft matches
+    approved_draft_id. channel matches a canonical id, the Chinese label, or
+    CHANNEL_ALIASES. An index without a channel is unknown and only matches
+    that text. brief matches the Brief id on the run index. Loaded-version
+    counts are taken before filters. n_listed, the status counts, and the
+    breakdowns count only the remaining rows. A null or missing status is not
+    pending, approved, or rejected. This does not call a model, rewrite
+    confirmation, recompute the rubric, re-run risk rules, load a Brief file,
+    or write files. The rows are a stored review record, not a publish gate
+    and not a conversion rate.
+    """
+    if version is not None and run_id is None:
+        raise MCWError("--version 需要同时提供 run id")
+    if run_id is not None:
+        selected = [_draft_source(out, run_id, version)]
+        skipped: list[str] = []
+    else:
+        inventory = list_saved_runs(out)
+        selected = [_draft_source_from_row(out, row) for row in inventory["runs"]]
+        skipped = list(inventory["skipped"])
+    loaded = [_stored_approval_row(out, source) for source in selected]
+    listed: list[dict[str, Any]] = []
+    for source, row in zip(selected, loaded):
+        if not _finding_source_matches(source, channel=channel, brief=brief):
+            continue
+        if _approval_row_matches(row, status=status, reviewer=reviewer, draft=draft):
+            listed.append(row)
+    counts = _approval_status_counts(listed)
+    return {
+        "kind": "stored_approvals",
+        "n": len(loaded),
+        "n_listed": len(listed),
+        "n_pending": counts["pending"],
+        "n_approved": counts["approved"],
+        "n_rejected": counts["rejected"],
+        "n_other": counts["other"],
+        "by_brief": _ranked_named_counts([_bucket_name(row.get("brief_id")) for row in listed], "brief_id"),
+        "by_status": _ranked_named_counts(
+            [_bucket_name(row.get("approval_status")) for row in listed],
+            "status",
+        ),
+        "by_channel": _ranked_named_counts([_bucket_name(row.get("channel")) for row in listed], "channel"),
+        "filters": {
+            "run": run_id,
+            "version": version,
+            "status": status,
+            "reviewer": reviewer,
+            "draft": draft,
+            "channel": channel,
+            "brief": brief,
+        },
+        "skipped": skipped,
+        "approvals": listed,
+        "note": APPROVALS_INVENTORY_NOTE,
+        "not_business_conversion": True,
+    }
+
+
+def _stored_approval_row(out: Path, source: dict[str, Any]) -> dict[str, Any]:
+    approval = _stored_approval(out, source)
+    record, file_approval = _approval_documents(out, source)
+    return {
+        "run_id": source["run_id"],
+        "brief_id": source["brief_id"],
+        "version": source["version"],
+        "channel": source["channel"],
+        "channel_label": source["channel_label"],
+        "approval_status": approval["approval_status"],
+        "reviewer": approval["reviewer"],
+        "comment": approval["comment"],
+        "approved_draft_id": approval["approved_draft_id"],
+        "decided_at": _coalesce_text(record.get("decided_at"), file_approval.get("decided_at")),
+        "approval_source": _coalesce_text(record.get("approval_source"), file_approval.get("source")),
+    }
+
+
+def _approval_row_matches(
+    row: dict[str, Any],
+    *,
+    status: str | None,
+    reviewer: str | None,
+    draft: str | None,
+) -> bool:
+    if status is not None and row.get("approval_status") != status:
+        return False
+    if reviewer is not None and row.get("reviewer") != reviewer:
+        return False
+    if draft is not None and row.get("approved_draft_id") != draft:
+        return False
+    return True
+
+
+def _approval_status_counts(rows: list[dict[str, Any]]) -> dict[str, int]:
+    counts = {"pending": 0, "approved": 0, "rejected": 0, "other": 0}
+    for row in rows:
+        status = row.get("approval_status")
+        if status in {"pending", "approved", "rejected"}:
+            counts[status] += 1
+        else:
+            counts["other"] += 1
+    return counts
 
 
 def _stored_score_rows(out: Path, source: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1106,16 +1234,12 @@ def _stored_approval(out: Path, source: dict[str, Any]) -> dict[str, Any]:
     approval_reviewer, approval_comment, and approved_draft_id are preferred
     over the version's reviewer and comment. A missing or unreadable
     approval.json leaves the remaining fields null.
+
+    The returned keys stay approval_status, reviewer, comment, and
+    approved_draft_id. decided_at and approval_source are added by the
+    approvals inventory so they do not land on every show row.
     """
-    history = load_history(out, str(source["run_id"]))
-    record = _record_for_version(history.get("versions"), str(source["version"]))
-    if not isinstance(record, dict):
-        record = {}
-    file_approval = _read_optional_json(
-        version_dir(out, str(source["run_id"]), str(source["version"])) / "approval.json"
-    )
-    if not isinstance(file_approval, dict):
-        file_approval = {}
+    record, file_approval = _approval_documents(out, source)
     return {
         "approval_status": _coalesce_text(record.get("approval_status"), file_approval.get("status")),
         "reviewer": _coalesce_text(
@@ -1134,6 +1258,19 @@ def _stored_approval(out: Path, source: dict[str, Any]) -> dict[str, Any]:
             file_approval.get("draft_id"),
         ),
     }
+
+
+def _approval_documents(out: Path, source: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    history = load_history(out, str(source["run_id"]))
+    record = _record_for_version(history.get("versions"), str(source["version"]))
+    if not isinstance(record, dict):
+        record = {}
+    file_approval = _read_optional_json(
+        version_dir(out, str(source["run_id"]), str(source["version"])) / "approval.json"
+    )
+    if not isinstance(file_approval, dict):
+        file_approval = {}
+    return record, file_approval
 
 
 def _coalesce_text(*values: object) -> str | None:

@@ -9,8 +9,10 @@ import pytest
 from mcw.errors import MCWError
 from mcw.scoring.rubric import DIMENSIONS, OFFLINE_SCORE_NOTE
 from mcw.store import (
+    APPROVALS_INVENTORY_NOTE,
     FACTS_INVENTORY_NOTE,
     FINDINGS_INVENTORY_NOTE,
+    inventory_approvals,
     inventory_drafts,
     inventory_facts,
     inventory_failures,
@@ -3861,4 +3863,453 @@ def test_inventory_scores_named_run_errors(tmp_path: Path) -> None:
     assert payload["skipped"] == []
     assert payload["kind"] == "stored_scores"
     assert payload["note"] == OFFLINE_SCORE_NOTE
+    assert payload["not_business_conversion"] is True
+
+
+def _forbid_approvals_recompute(*_args: object, **_kwargs: object) -> None:
+    raise AssertionError("approvals must not rewrite confirmation or call a model")
+
+
+def _patch_approvals_boundaries(monkeypatch: pytest.MonkeyPatch) -> None:
+    extract_module = importlib.import_module("mcw.stages.extract")
+    confirm_module = importlib.import_module("mcw.stages.confirm")
+    monkeypatch.setattr(extract_module, "extract", _forbid_approvals_recompute)
+    monkeypatch.setattr(confirm_module, "confirm", _forbid_approvals_recompute)
+    monkeypatch.setattr("mcw.pipeline.extract", _forbid_approvals_recompute)
+    monkeypatch.setattr("mcw.pipeline.confirm", _forbid_approvals_recompute)
+    monkeypatch.setattr("mcw.schema.load_brief", _forbid_approvals_recompute)
+    monkeypatch.setattr("mcw.models.ExtractedFacts.from_dict", _forbid_approvals_recompute)
+    monkeypatch.setattr("mcw.scoring.rubric.score_text", _forbid_approvals_recompute)
+    monkeypatch.setattr("mcw.store.score_text_card", _forbid_approvals_recompute)
+    monkeypatch.setattr("mcw.risk.rules.run_rules", _forbid_approvals_recompute)
+    monkeypatch.setattr("urllib.request.urlopen", _forbid_approvals_recompute)
+
+
+def test_inventory_approvals_empty(tmp_path: Path) -> None:
+    payload = inventory_approvals(tmp_path / "missing")
+    assert payload["approvals"] == []
+    assert payload["skipped"] == []
+    assert payload["n"] == 0
+    assert payload["n_listed"] == 0
+    assert payload["n_pending"] == 0
+    assert payload["n_approved"] == 0
+    assert payload["n_rejected"] == 0
+    assert payload["n_other"] == 0
+    assert payload["by_brief"] == []
+    assert payload["by_status"] == []
+    assert payload["by_channel"] == []
+    assert payload["filters"] == {
+        "run": None,
+        "version": None,
+        "status": None,
+        "reviewer": None,
+        "draft": None,
+        "channel": None,
+        "brief": None,
+    }
+    assert list(payload) == [
+        "kind",
+        "n",
+        "n_listed",
+        "n_pending",
+        "n_approved",
+        "n_rejected",
+        "n_other",
+        "by_brief",
+        "by_status",
+        "by_channel",
+        "filters",
+        "skipped",
+        "approvals",
+        "note",
+        "not_business_conversion",
+    ]
+    assert payload["kind"] == "stored_approvals"
+    assert payload["note"] == APPROVALS_INVENTORY_NOTE
+    assert "审阅记录" in payload["note"]
+    assert "发布闸门" in payload["note"]
+    assert "转化率" in payload["note"]
+    assert payload["not_business_conversion"] is True
+
+
+def test_inventory_approvals_lists_stored_records_and_keeps_counts_under_filters(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_approvals_boundaries(monkeypatch)
+    out = tmp_path / "out"
+    _save(
+        out,
+        "zzz",
+        "coffee-wechat",
+        [
+            _version(
+                "v1",
+                created_at="2024-01-01T00:00:00+00:00",
+                approval_status="pending",
+                approval_reviewer="旧审阅",
+                approval_comment="旧备注",
+                approved_draft_id="old-a",
+                decided_at="2024-01-01T00:00:00+00:00",
+                channel="douyin",
+                channel_label="抖音",
+            ),
+            _version(
+                "v2",
+                created_at="2024-01-02T00:00:00+00:00",
+                approval_status="approved",
+                reviewer="提交人",
+                approval_reviewer="林可",
+                comment="版本备注",
+                approval_comment="索引意见",
+                approved_draft_id="z-a",
+                decided_at="2024-01-03T00:00:00+00:00",
+                channel="wechat",
+                channel_label="微信公众号",
+            ),
+        ],
+        channel="wechat",
+        channel_label="微信公众号",
+    )
+    _version_artifact(
+        out,
+        "zzz",
+        "v1",
+        "approval.json",
+        {
+            "status": "rejected",
+            "reviewer": "旧文件",
+            "comment": "旧文件备注",
+            "draft_id": "old-file",
+            "decided_at": "1998-01-01T00:00:00+00:00",
+            "source": "stub",
+        },
+    )
+    _version_artifact(
+        out,
+        "zzz",
+        "v2",
+        "approval.json",
+        {
+            "status": "rejected",
+            "reviewer": "文件审阅",
+            "comment": "文件意见",
+            "draft_id": "z-b",
+            "decided_at": "1999-01-01T00:00:00+00:00",
+            "source": "file-source",
+        },
+    )
+    _version_artifact(
+        out,
+        "zzz",
+        "v2",
+        "drafts.json",
+        {"drafts": [{"id": "z-a", "variant": "A", "angle": "痛点", "text": "正文不该进确认清点"}]},
+    )
+    _write(
+        out / "runs" / "zzz" / "approval.json",
+        {
+            "status": "rejected",
+            "reviewer": "根目录",
+            "comment": "根目录不该出现",
+            "draft_id": "root-only",
+            "decided_at": "1999-01-01T00:00:00+00:00",
+            "source": "root-approval.json",
+        },
+    )
+    _save(
+        out,
+        "blank",
+        "fitness-douyin",
+        [
+            _version(
+                "v1",
+                created_at="2024-02-01T00:00:00+00:00",
+                approval_status="approved",
+                reviewer="提交人",
+                approval_reviewer="",
+                comment="版本备注",
+                approval_comment="",
+                approved_draft_id="",
+                draft_id="index-draft",
+                decided_at="",
+                approval_source="",
+                channel="douyin",
+                channel_label="抖音",
+            )
+        ],
+        channel="douyin",
+        channel_label="抖音",
+    )
+    _version_artifact(
+        out,
+        "blank",
+        "v1",
+        "approval.json",
+        {
+            "status": "pending",
+            "reviewer": "林可",
+            "comment": "非空备注",
+            "draft_id": "file-draft",
+            "decided_at": "2024-04-02T00:00:00+00:00",
+            "source": "hand.json",
+        },
+    )
+    _save(
+        out,
+        "quiet",
+        "kidsnack-ecommerce",
+        [_version("v1", created_at="2024-03-01T00:00:00+00:00", approval_status="pending")],
+    )
+    _write(
+        out / "runs" / "quiet" / "approval.json",
+        {
+            "status": "approved",
+            "reviewer": "根目录",
+            "comment": "根目录不该出现",
+            "draft_id": "root-only",
+            "source": "root-approval.json",
+        },
+    )
+    _save(
+        out,
+        "bad",
+        "creditcard-official",
+        [
+            _version(
+                "v1",
+                created_at="2024-04-01T00:00:00+00:00",
+                approval_status="rejected",
+                approval_reviewer="周宁",
+                approved_draft_id="r-a",
+                decided_at=12,
+                approval_source=False,
+                channel="official_site",
+                channel_label="官网",
+            )
+        ],
+        channel="official_site",
+        channel_label="官网",
+    )
+    bad_approval = out / "runs" / "bad" / "versions" / "v1" / "approval.json"
+    bad_approval.parent.mkdir(parents=True, exist_ok=True)
+    bad_approval.write_text("{", encoding="utf-8")
+    _save(
+        out,
+        "array",
+        "sunscreen-xhs",
+        [
+            _version(
+                "v1",
+                created_at="2024-05-01T00:00:00+00:00",
+                approval_status="needs-edit",
+                channel="xiaohongshu",
+                channel_label="小红书",
+            )
+        ],
+        channel="xiaohongshu",
+        channel_label="小红书",
+    )
+    array_approval = out / "runs" / "array" / "versions" / "v1" / "approval.json"
+    array_approval.parent.mkdir(parents=True, exist_ok=True)
+    array_approval.write_text("[]\n", encoding="utf-8")
+    _save(
+        out,
+        "nullstatus",
+        "coffee-wechat",
+        [_version("v1", created_at="2024-06-01T00:00:00+00:00", approval_status=None)],
+    )
+    (out / "runs" / "nope").mkdir(parents=True)
+
+    before = _tree(out)
+    payload = inventory_approvals(out)
+    assert _tree(out) == before
+    shown = show_drafts(out, run_id="zzz")
+    assert shown["drafts"][0]["text"] == "正文不该进确认清点"
+    assert shown["drafts"][0]["approval_status"] == "approved"
+    assert shown["drafts"][0]["reviewer"] == "林可"
+    assert "approval_source" not in shown["drafts"][0]
+    assert "decided_at" not in shown["drafts"][0]
+    assert "source" not in shown["drafts"][0]
+    assert payload["kind"] == "stored_approvals"
+    assert payload["skipped"] == ["nope"]
+    assert payload["n"] == 6
+    assert payload["n_listed"] == 6
+    assert payload["n_pending"] == 1
+    assert payload["n_approved"] == 2
+    assert payload["n_rejected"] == 1
+    assert payload["n_other"] == 2
+    assert payload["note"] == APPROVALS_INVENTORY_NOTE
+    assert payload["not_business_conversion"] is True
+    assert [row["run_id"] for row in payload["approvals"]] == [
+        "zzz",
+        "blank",
+        "quiet",
+        "bad",
+        "array",
+        "nullstatus",
+    ]
+    latest = payload["approvals"][0]
+    assert list(latest) == [
+        "run_id",
+        "brief_id",
+        "version",
+        "channel",
+        "channel_label",
+        "approval_status",
+        "reviewer",
+        "comment",
+        "approved_draft_id",
+        "decided_at",
+        "approval_source",
+    ]
+    assert latest["version"] == "v2"
+    assert latest["approval_status"] == "approved"
+    assert latest["reviewer"] == "林可"
+    assert latest["comment"] == "索引意见"
+    assert latest["approved_draft_id"] == "z-a"
+    assert latest["decided_at"] == "2024-01-03T00:00:00+00:00"
+    assert latest["approval_source"] == "file-source"
+    assert latest["channel"] == "wechat"
+    assert "overall" not in latest
+    assert "text" not in latest
+    blank = payload["approvals"][1]
+    assert blank["approval_status"] == "approved"
+    assert blank["reviewer"] == ""
+    assert blank["comment"] == ""
+    assert blank["approved_draft_id"] == ""
+    assert blank["decided_at"] == ""
+    assert blank["approval_source"] == ""
+    quiet = payload["approvals"][2]
+    assert quiet["approval_status"] == "pending"
+    assert quiet["reviewer"] is None
+    assert quiet["comment"] is None
+    assert quiet["approved_draft_id"] is None
+    assert quiet["decided_at"] is None
+    assert quiet["approval_source"] is None
+    assert quiet["channel"] == "unknown"
+    bad = payload["approvals"][3]
+    assert bad["approval_status"] == "rejected"
+    assert bad["reviewer"] == "周宁"
+    assert bad["approved_draft_id"] == "r-a"
+    assert bad["decided_at"] is None
+    assert bad["approval_source"] is None
+    assert payload["approvals"][4]["approval_status"] == "needs-edit"
+    assert payload["approvals"][4]["approval_source"] is None
+    assert payload["approvals"][5]["approval_status"] is None
+    rendered = json.dumps(payload["approvals"], ensure_ascii=False)
+    assert "正文不该进确认清点" not in rendered
+    assert "根目录不该出现" not in rendered
+    assert "root-only" not in rendered
+    assert "旧审阅" not in rendered
+    assert "1999-01-01" not in rendered
+    assert "文件审阅" not in rendered
+    assert "非空备注" not in rendered
+    assert payload["by_brief"] == [
+        {"brief_id": "coffee-wechat", "count": 2},
+        {"brief_id": "creditcard-official", "count": 1},
+        {"brief_id": "fitness-douyin", "count": 1},
+        {"brief_id": "kidsnack-ecommerce", "count": 1},
+        {"brief_id": "sunscreen-xhs", "count": 1},
+    ]
+    assert payload["by_status"] == [
+        {"status": "approved", "count": 2},
+        {"status": "needs-edit", "count": 1},
+        {"status": "pending", "count": 1},
+        {"status": "rejected", "count": 1},
+        {"status": "unknown", "count": 1},
+    ]
+    assert payload["by_channel"] == [
+        {"channel": "unknown", "count": 2},
+        {"channel": "douyin", "count": 1},
+        {"channel": "official_site", "count": 1},
+        {"channel": "wechat", "count": 1},
+        {"channel": "xiaohongshu", "count": 1},
+    ]
+
+    filtered = inventory_approvals(
+        out,
+        status="approved",
+        reviewer="林可",
+        draft="z-a",
+        channel="wechat",
+        brief="coffee-wechat",
+    )
+    assert [row["run_id"] for row in filtered["approvals"]] == ["zzz"]
+    assert filtered["n"] == 6
+    assert filtered["n_listed"] == 1
+    assert filtered["n_pending"] == 0
+    assert filtered["n_approved"] == 1
+    assert filtered["n_rejected"] == 0
+    assert filtered["n_other"] == 0
+    assert filtered["filters"]["status"] == "approved"
+    assert filtered["filters"]["reviewer"] == "林可"
+    assert filtered["filters"]["draft"] == "z-a"
+
+    missed = inventory_approvals(out, status="approved", reviewer="林可", draft="missing")
+    assert missed["approvals"] == []
+    assert missed["n"] == 6
+    assert missed["n_listed"] == 0
+    assert missed["n_approved"] == 0
+    assert missed["by_status"] == []
+
+    odd = inventory_approvals(out, status="needs-edit")
+    assert [row["run_id"] for row in odd["approvals"]] == ["array"]
+    assert odd["n_other"] == 1
+    assert inventory_approvals(out, status="unknown")["approvals"] == []
+    assert inventory_approvals(out, status="")["approvals"] == []
+    blanks = inventory_approvals(out, reviewer="", draft="")
+    assert [row["run_id"] for row in blanks["approvals"]] == ["blank"]
+
+    for channel in ("xhs", "小红书", "xiaohongshu", " XHS "):
+        matched = inventory_approvals(out, channel=channel)
+        assert [row["run_id"] for row in matched["approvals"]] == ["array"]
+        assert matched["n"] == 6
+    unknown = inventory_approvals(out, channel="unknown")
+    assert [row["run_id"] for row in unknown["approvals"]] == ["quiet", "nullstatus"]
+    coffee = inventory_approvals(out, brief="coffee-wechat")
+    assert [row["run_id"] for row in coffee["approvals"]] == ["zzz", "nullstatus"]
+    assert coffee["n_approved"] == 1
+    assert coffee["n_other"] == 1
+    assert coffee["n_pending"] == 0
+
+    older = inventory_approvals(out, run_id="zzz", version="v1")
+    assert older["n"] == 1
+    assert older["skipped"] == []
+    assert older["approvals"][0]["version"] == "v1"
+    assert older["approvals"][0]["approval_status"] == "pending"
+    assert older["approvals"][0]["reviewer"] == "旧审阅"
+    assert older["approvals"][0]["comment"] == "旧备注"
+    assert older["approvals"][0]["approved_draft_id"] == "old-a"
+    assert older["approvals"][0]["decided_at"] == "2024-01-01T00:00:00+00:00"
+    assert older["approvals"][0]["approval_source"] == "stub"
+    assert older["approvals"][0]["channel"] == "douyin"
+    assert "1998-01-01" not in json.dumps(older["approvals"], ensure_ascii=False)
+    latest_named = inventory_approvals(out, run_id="zzz")
+    assert latest_named["approvals"][0]["version"] == "v2"
+    assert latest_named["approvals"][0]["reviewer"] == "林可"
+    assert "旧审阅" not in json.dumps(latest_named["approvals"], ensure_ascii=False)
+
+
+def test_inventory_approvals_named_run_errors(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    _save(out, "sun", "sunscreen-xhs", [_version("v1", created_at="2024-01-01T00:00:00+00:00")])
+    with pytest.raises(MCWError, match="找不到运行"):
+        inventory_approvals(out, run_id="missing")
+    with pytest.raises(MCWError, match="版本索引里没有 v9"):
+        inventory_approvals(out, run_id="sun", version="v9")
+    with pytest.raises(MCWError, match="版本号不合法"):
+        inventory_approvals(out, run_id="sun", version="latest")
+    with pytest.raises(MCWError, match="--version 需要同时提供 run id"):
+        inventory_approvals(out, version="v1")
+    payload = inventory_approvals(out, run_id="sun")
+    assert payload["n"] == 1
+    assert payload["n_listed"] == 1
+    assert payload["n_pending"] == 1
+    assert payload["approvals"][0]["approval_status"] == "pending"
+    assert payload["approvals"][0]["approval_source"] is None
+    assert payload["approvals"][0]["decided_at"] is None
+    assert payload["skipped"] == []
+    assert payload["kind"] == "stored_approvals"
+    assert payload["note"] == APPROVALS_INVENTORY_NOTE
     assert payload["not_business_conversion"] is True

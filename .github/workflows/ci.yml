@@ -43,6 +43,8 @@ jobs:
           python -m mcw facts --out .mcw --json > /tmp/mcw-facts.json
           python -m mcw scores --out .mcw | tee /tmp/mcw-scores.txt
           python -m mcw scores --out .mcw --json > /tmp/mcw-scores.json
+          python -m mcw approvals --out .mcw | tee /tmp/mcw-approvals.txt
+          python -m mcw approvals --out .mcw --json > /tmp/mcw-approvals.json
           python - <<'PY'
           import json
           from pathlib import Path
@@ -231,5 +233,27 @@ jobs:
                   "readability",
               ):
                   assert row[key] == stored["score"]["dimensions"][key]["score"]
+          approvals_text = Path("/tmp/mcw-approvals.txt").read_text(encoding="utf-8")
+          assert "ci-sunscreen" in approvals_text
+          assert "pending" in approvals_text
+          assert "approvals runs=" in approvals_text
+          assert "转化率" in approvals_text
+          approvals_payload = json.loads(Path("/tmp/mcw-approvals.json").read_text(encoding="utf-8"))
+          assert approvals_payload["kind"] == "stored_approvals"
+          assert approvals_payload["not_business_conversion"] is True
+          assert approvals_payload["n"] == 1
+          assert approvals_payload["n_listed"] == 1
+          assert "转化率" in approvals_payload["note"]
+          stored_approval = json.loads((root / "versions" / "v2" / "approval.json").read_text(encoding="utf-8"))
+          approval_rows = approvals_payload["approvals"]
+          assert len(approval_rows) == 1
+          approval = approval_rows[0]
+          assert approval["run_id"] == "ci-sunscreen"
+          assert approval["version"] == "v2"
+          assert approval["approval_status"] == stored_approval["status"]
+          assert approval["approval_source"] == stored_approval["source"]
+          assert approval["decided_at"] == stored_approval["decided_at"]
+          assert "overall" not in approval
+          assert "text" not in approval
           print("ci demo ok", len(drafts["drafts"]))
           PY
