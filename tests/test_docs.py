@@ -23,6 +23,7 @@ def test_docs_name_the_commands_and_the_offline_boundary() -> None:
         assert "mcw show" in text
         assert "mcw facts" in text
         assert "mcw scores" in text
+        assert "mcw approvals" in text
         assert "```mermaid" in text or "round_half_up" in text
         assert "离线内容分" in text
     assert "clean-xiaohongshu" in readme
@@ -35,3 +36,5 @@ def test_docs_name_the_commands_and_the_offline_boundary() -> None:
     assert "extracted.json" in contributing
     assert "mcw scores" in contributing
     assert "scores.json" in contributing
+    assert "mcw approvals" in contributing
+    assert "approval.json" in contributing

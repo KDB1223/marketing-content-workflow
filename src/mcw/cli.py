@@ -1,4 +1,4 @@
-"""Command line: mcw run | score | compare | list-versions | list-runs | list-briefs | stats | failures | list-findings | list-drafts | show | facts | scores.
+"""Command line: mcw run | score | compare | list-versions | list-runs | list-briefs | stats | failures | list-findings | list-drafts | show | facts | scores | approvals.
 
 ``mcw list-briefs`` inventories Brief files in a directory (default ``briefs/``).
 It validates each file with the existing schema loader. It does not call a
@@ -39,6 +39,12 @@ same selection, including drafts that were not recommended. It reads saved
 artifacts only. It does not call a model, recompute the rubric, re-run risk
 rules, or load a Brief file. The numbers are stored offline content scores,
 not a conversion rate.
+
+``mcw approvals`` inventories stored human confirmation for that same
+selection, including pending stubs. It reads the version index and
+``approval.json`` only. It does not rewrite confirmation, call a model,
+recompute the rubric, or re-run risk rules. Confirmation is a review record,
+not a publish gate and not a conversion rate.
 """
 
 from __future__ import annotations
@@ -62,6 +68,7 @@ from mcw.scoring.compare import render_comparison
 from mcw.scoring.rubric import DIMENSIONS, OFFLINE_SCORE_NOTE, score_text
 from mcw.stages.extract import extract
 from mcw.store import (
+    inventory_approvals,
     inventory_drafts,
     inventory_facts,
     inventory_failures,
@@ -235,6 +242,22 @@ def build_parser() -> argparse.ArgumentParser:
     scores.add_argument("--out", default=".mcw")
     scores.add_argument("--json", action="store_true", dest="as_json")
     scores.set_defaults(handler=cmd_scores)
+
+    approvals_help = (
+        "列出已保存的人工确认记录，含 pending 存根。"
+        "只读存档，不改写确认，也不调用模型。"
+    )
+    approvals = sub.add_parser("approvals", help=approvals_help, description=approvals_help)
+    approvals.add_argument("run", nargs="?", default=None, help="只看这一次运行；默认扫描全部")
+    approvals.add_argument("--version", default=None, help="配合 run id，默认该运行的最新版")
+    approvals.add_argument("--status", default=None, help="按已保存的确认状态精确过滤")
+    approvals.add_argument("--reviewer", default=None, help="按审阅人精确过滤")
+    approvals.add_argument("--draft", default=None, help="按 approved_draft_id 精确过滤")
+    approvals.add_argument("--channel", default=None, help="按渠道 id、中文名或别名过滤")
+    approvals.add_argument("--brief", dest="brief_id", default=None, help="按 Brief.id 精确过滤")
+    approvals.add_argument("--out", default=".mcw")
+    approvals.add_argument("--json", action="store_true", dest="as_json")
+    approvals.set_defaults(handler=cmd_approvals)
     return parser
 
 
@@ -643,6 +666,55 @@ def cmd_scores(args: argparse.Namespace) -> int:
     print("by_variant: " + _format_breakdown(payload["by_variant"], "variant"))
     print(f"note: {payload['note']}")
     return 0
+
+
+def cmd_approvals(args: argparse.Namespace) -> int:
+    payload = inventory_approvals(
+        Path(args.out),
+        run_id=args.run,
+        version=args.version,
+        status=args.status,
+        reviewer=args.reviewer,
+        draft=args.draft,
+        channel=args.channel,
+        brief=args.brief_id,
+    )
+    if args.as_json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    for name in payload["skipped"]:
+        print(f"跳过无效运行目录: {name}", file=sys.stderr)
+    if not payload["approvals"]:
+        print("没有确认")
+    else:
+        for item in payload["approvals"]:
+            print(_format_approval_row(item))
+    print(
+        "approvals runs={n} listed={listed} pending={pending} approved={approved} rejected={rejected} other={other}".format(
+            n=payload["n"],
+            listed=payload["n_listed"],
+            pending=payload["n_pending"],
+            approved=payload["n_approved"],
+            rejected=payload["n_rejected"],
+            other=payload["n_other"],
+        )
+    )
+    print("by_brief: " + _format_breakdown(payload["by_brief"], "brief_id"))
+    print("by_status: " + _format_breakdown(payload["by_status"], "status"))
+    print("by_channel: " + _format_breakdown(payload["by_channel"], "channel"))
+    print(f"note: {payload['note']}")
+    return 0
+
+
+def _format_approval_row(item: dict) -> str:
+    return (
+        f"{_cell(item.get('run_id'))} | {_cell(item.get('brief_id'))} | "
+        f"{_cell(item.get('version'))} | {_cell(item.get('channel_label'))} | "
+        f"{_cell(item.get('approval_status'))} | {_cell(item.get('reviewer'))} | "
+        f"draft {_cell(item.get('approved_draft_id'))} | "
+        f"decided {_cell(item.get('decided_at'))} | "
+        f"{_cell(item.get('approval_source'))} | {_cell(item.get('comment'))}"
+    )
 
 
 def _format_score_row(item: dict) -> str:

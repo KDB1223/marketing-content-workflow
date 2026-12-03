@@ -26,6 +26,7 @@ python3 -m mcw list-drafts
 python3 -m mcw show
 python3 -m mcw facts
 python3 -m mcw scores
+python3 -m mcw approvals
 ```
 
 产物在 `.mcw/runs/demo-sunscreen/`。Mock 写出的小红书变体 A 是这样的：
@@ -103,6 +104,7 @@ flowchart LR
 | `mcw show [run]` | 打印已保存文案正文、离线维度分、清单发现和确认状态 |
 | `mcw facts [run]` | 列出已保存的 extracted.json 事实清单，不重新抽取 |
 | `mcw scores [run]` | 列出已保存的 scores.json 维度分，含未推荐稿，不重算 |
+| `mcw approvals [run]` | 列出已保存的人工确认记录，含 pending 存根；只读，不改写确认，不是发布闸门，也不是转化率 |
 
 每个命令都可以加 `--json`。`--variants` 取 1 到 5。run id 只能是一段路径名。
 
@@ -123,6 +125,8 @@ flowchart LR
 `mcw facts` 清点选中版本里已经保存的事实清单，也就是生成器当时被允许使用的 `extracted.json`。它不打开 `briefs/` 里的原文。默认扫描每条运行的最新版本，选版规则和 `mcw list-runs` 相同（版本号最大；并列时保留更靠后的那条）。`mcw facts <run> [--version v1]` 只读一个版本。它先读 `manifest.json` 和 `versions.json`，再读该版本的 `extracted.json`。文件缺失、读不出来，或根节点不是对象时，这次运行仍然算在加载数里，记为没有事实清单，不会编一份。`extracted.json` 里的 `brief_id` 是非空字符串时，行上显示这一份；否则用索引里的 Brief id。`--brief` 精确匹配索引上的 Brief id，和 `mcw list-drafts` 用的是同一个字段。`--channel` 接受规范渠道 id（`xiaohongshu`）、中文渠道名（`小红书`），或 `CHANNEL_ALIASES` 里的别名（例如 `xhs`）。旧索引没有渠道时是 `unknown`，只匹配 `unknown`。这些条件同时生效。没有命中时打印 `没有事实清单`，退出码仍是 0。加载到的版本里本来就没有可用事实清单时，也是这一行。无效运行目录记入 skipped，文本模式在 stderr 打印 `跳过无效运行目录`，命令仍退出 0。有事实清单和没有事实清单的运行数在过滤之前就算好；`listed`、`by_brief`、`by_channel` 只统计过滤后剩下的行。它不调用模型，不重新抽取，不重算量表，不重跑风险规则，也不写文件。这些行是已保存的事实清单，不是重新抽取，不是离线内容分，也不是投放转化率。
 
 `mcw scores` 清点选中版本里已经写进 `scores.json` 的维度分，包括没有被推荐的草稿。它只读存档，不是 `mcw score --run` 那种重算。默认扫描每条运行的最新版本，选版规则和 `mcw list-runs` 相同（版本号最大；并列时保留更靠后的那条）。`mcw scores <run> [--version v1]` 只读一个版本。它先读 `manifest.json` 和 `versions.json`，再读该版本的 `scores.json`，按文件顺序走过每一条草稿，不限于 `best_draft_id`。变体和角度优先用这条分数记录自己的字符串；缺了的字段先到 `drafts.json` 补，再到版本索引的 `variant_scores`，都没有就留空，不会编一个。`scores.json` 缺失、读不出来、根节点不是对象，或没有 `drafts` 列表时，这次运行仍然算在加载数里，不增加分数行。不是对象的条目会跳过。只有有限的整数或浮点数会原样抄下来；`overall` 不会用四个维度重算，维度也不会用正文重算。优先读每条上的 `score` 对象（`overall` 和 `dimensions.<key>.score`，四个键是卖点准确、渠道适配、合规、可读性）。没有 `score` 对象时，如果这些字段已经平铺在条目上，也按存下来的值读。`recommended` 为真，当且仅当草稿 id 等于版本索引上的 `best_draft_id`。`--draft`、`--variant`、`--brief` 都是精确匹配。`--brief` 匹配索引上的 Brief id，和 `mcw list-drafts` 用的是同一个字段。`--channel` 接受规范渠道 id（`xiaohongshu`）、中文渠道名（`小红书`），或 `CHANNEL_ALIASES` 里的别名（例如 `xhs`）。旧索引没有渠道时是 `unknown`，只匹配 `unknown`。这些条件同时生效。没有命中时打印 `没有分数`，退出码仍是 0。加载到的分数里本来就没有草稿行时，也是这一行。无效运行目录记入 skipped，文本模式在 stderr 打印 `跳过无效运行目录`，命令仍退出 0。有分数和没有分数的运行数在过滤之前就算好；`listed`、推荐与否、`by_brief`、`by_channel`、`by_variant` 只统计过滤后剩下的行。它不调用模型，不重算量表，不重跑风险规则，不为了打分去读 Brief 文件，也不写文件。这些数字是已保存的离线内容分，不是投放转化率。
+
+`mcw approvals` 清点选中版本里已经保存的人工确认，包括 pending 存根。它只读版本索引和 `approval.json`，不会改写确认；记下一次决定仍是 `mcw run --approval` 的事。默认扫描每条运行的最新版本，选版规则和 `mcw list-runs` 相同（版本号最大；并列时保留更靠后的那条）。`mcw approvals <run> [--version v1]` 只读一个版本。它先读 `manifest.json` 和 `versions.json`，再读该版本的 `approval.json`。确认是版本级的，每个版本一行，不是每份草稿一行。`approval.json` 缺失、读不出来，或根节点不是对象时，这一行仍然保留，版本索引里已经是字符串的字段照实列出，其余留空。索引上的字符串优先，空字符串也算。`approval_reviewer`、`approval_comment`、`approved_draft_id` 优先于版本上的 reviewer、comment 和 draft id。`decided_at` 和确认来源优先用索引上已经记下的字符串，否则读 `approval.json`。pending 存根的 `source` 一般是 `stub`，审阅人 JSON 写进去时 `source` 是那个文件路径。pending 的 `decided_at` 通常是空的。`--status`、`--reviewer`、`--draft`、`--brief` 都是精确匹配。`--status` 按存下来的字符串匹配，不拒绝 pending、approved、rejected 以外的值。`--draft` 匹配 `approved_draft_id`。`--brief` 匹配索引上的 Brief id，和 `mcw list-drafts` 用的是同一个字段。`--channel` 接受规范渠道 id（`xiaohongshu`）、中文渠道名（`小红书`），或 `CHANNEL_ALIASES` 里的别名（例如 `xhs`）。旧索引没有渠道时是 `unknown`，只匹配 `unknown`。这些条件同时生效。没有命中时打印 `没有确认`，退出码仍是 0。存档是空的，或只剩无效目录时，也是这一行。无效运行目录记入 skipped，文本模式在 stderr 打印 `跳过无效运行目录`，命令仍退出 0。加载到的版本数在过滤之前就算好；`listed`、pending、approved、rejected、other、`by_brief`、`by_status`、`by_channel` 只统计过滤后剩下的行。状态缺失或不是这三个字符串时，不算进 pending、approved 或 rejected。它不调用模型，不改写确认，不重算量表，不重跑风险规则，不为了确认去读 Brief 文件，也不写文件。这些行是已保存的审阅记录，不是发布闸门，不是离线内容分，也不是投放转化率。
 
 ## 五则中文 Brief
 
@@ -171,6 +175,6 @@ python3 -m pip install -e ".[dev]"
 pytest -q
 ```
 
-GitHub Actions 在 Python 3.11 和 3.12 上跑 pytest，再跑一遍 `mcw run --mock`、`mcw score --fixtures`、`mcw list-versions`、`mcw compare`、`mcw list-briefs`、`mcw list-runs`、`mcw stats`、`mcw failures`、`mcw list-findings`、`mcw list-drafts`、`mcw show`、`mcw facts` 和 `mcw scores`。贡献方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+GitHub Actions 在 Python 3.11 和 3.12 上跑 pytest，再跑一遍 `mcw run --mock`、`mcw score --fixtures`、`mcw list-versions`、`mcw compare`、`mcw list-briefs`、`mcw list-runs`、`mcw stats`、`mcw failures`、`mcw list-findings`、`mcw list-drafts`、`mcw show`、`mcw facts`、`mcw scores` 和 `mcw approvals`。贡献方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 [MIT](LICENSE)
