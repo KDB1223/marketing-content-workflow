@@ -8,7 +8,12 @@ import pytest
 
 from mcw.cli import main
 from mcw.scoring.rubric import DIMENSIONS, OFFLINE_SCORE_NOTE
-from mcw.store import APPROVALS_INVENTORY_NOTE, FACTS_INVENTORY_NOTE, FINDINGS_INVENTORY_NOTE
+from mcw.store import (
+    APPROVALS_INVENTORY_NOTE,
+    FACTS_INVENTORY_NOTE,
+    FINDINGS_INVENTORY_NOTE,
+    PROMPTS_INVENTORY_NOTE,
+)
 
 
 def test_offline_commands(briefs_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -4386,3 +4391,634 @@ def _write_approval_run(
         (version_dir / "approval.json").write_text(raw_approval, encoding="utf-8")
     elif approval is not None:
         _write_json(version_dir / "approval.json", approval)
+
+
+def test_prompts_empty(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "empty"
+    code = main(["prompts", "--out", str(out)])
+    assert code == 0
+    captured = capsys.readouterr()
+    assert "没有提示词" in captured.out
+    assert "prompts runs=0 listed=0 with_prompts=0 without_prompts=0" in captured.out
+    assert "by_brief: —" in captured.out
+    assert "by_channel: —" in captured.out
+    assert "by_template: —" in captured.out
+    assert "by_backend: —" in captured.out
+    assert f"note: {PROMPTS_INVENTORY_NOTE}" in captured.out
+    assert "不是重新拼出来的模板" in captured.out
+    assert "转化率" in captured.out
+    assert "system:" not in captured.out
+    assert "user:" not in captured.out
+    assert captured.err == ""
+
+    code = main(["prompts", "--out", str(out), "--json"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["prompts"] == []
+    assert payload["skipped"] == []
+    assert payload["n"] == 0
+    assert payload["n_listed"] == 0
+    assert payload["n_with_prompts"] == 0
+    assert payload["n_without_prompts"] == 0
+    assert payload["kind"] == "stored_prompts"
+    assert payload["note"] == PROMPTS_INVENTORY_NOTE
+    assert payload["not_business_conversion"] is True
+
+    junk_only = tmp_path / "junk-only"
+    (junk_only / "runs" / "nope").mkdir(parents=True)
+    code = main(["prompts", "--out", str(junk_only)])
+    assert code == 0
+    captured = capsys.readouterr()
+    assert "没有提示词" in captured.out
+    assert "nope" not in captured.out
+    assert "跳过无效运行目录: nope" in captured.err
+    assert "prompts runs=0 listed=0 with_prompts=0 without_prompts=0" in captured.out
+    assert f"note: {PROMPTS_INVENTORY_NOTE}" in captured.out
+
+
+def test_prompts_text_json_and_filters(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "out"
+    system = "只用事实"
+    user = "写一条小红书\n不要新增功效"
+    _write_prompt_run(
+        out,
+        "zzz",
+        "coffee-wechat",
+        "2024-01-01T00:00:00+00:00",
+        "wechat",
+        "微信公众号",
+        {
+            "template_id": "prompt-template-v1",
+            "system": system,
+            "user": user,
+            "backend": "mock",
+            "model": "fixture-model",
+            "angles": ["痛点切入", 2, "卖点清单"],
+            "channel": "douyin",
+            "brief_id": "stored-coffee",
+        },
+        record_extra={"backend": "index-backend", "model": "index-model"},
+        manifest_extra={"backend": "manifest-backend", "model": "manifest-model"},
+    )
+    _write_json(
+        out / "runs" / "zzz" / "prompts.json",
+        {"template_id": "root-template", "system": "根目录系统", "user": "根目录提示词"},
+    )
+    _write_prompt_run(
+        out,
+        "quiet",
+        "creditcard-official",
+        "2024-02-01T00:00:00+00:00",
+        "official_site",
+        "官网",
+        None,
+    )
+    _write_prompt_run(
+        out,
+        "bad",
+        "bad-brief",
+        "2024-03-01T00:00:00+00:00",
+        "wechat",
+        "微信公众号",
+        None,
+        raw_prompts="{",
+    )
+    _write_prompt_run(
+        out,
+        "blank",
+        "fitness-douyin",
+        "2024-04-01T00:00:00+00:00",
+        "douyin",
+        "抖音",
+        {},
+        record_extra={"backend": "index-backend", "model": None, "system": "INDEX SYSTEM SHOULD NOT APPEAR"},
+        manifest_extra={"model": "manifest-model"},
+    )
+    _write_prompt_run(
+        out,
+        "aaa",
+        "sunscreen-xhs",
+        "2024-05-01T00:00:00+00:00",
+        "xiaohongshu",
+        "小红书",
+        {
+            "template_id": "prompt-template-v1",
+            "system": "系统甲",
+            "user": "用户甲",
+            "backend": "openai",
+            "model": "gpt-test",
+            "angles": ["场景故事"],
+        },
+    )
+    bare_system = "燕麦系统"
+    _write_prompt_run(
+        out,
+        "bare",
+        "kidsnack-ecommerce",
+        "2024-06-01T00:00:00+00:00",
+        None,
+        None,
+        {
+            "template_id": "hand-template",
+            "system": bare_system,
+            "user": "",
+            "backend": "",
+            "model": "",
+            "angles": [],
+        },
+        record_extra={"backend": "index-should-not-win"},
+    )
+    (out / "runs" / "nope").mkdir(parents=True)
+    before = _snapshot(out)
+    code = main(["prompts", "--out", str(out)])
+    assert code == 0
+    assert _snapshot(out) == before
+    captured = capsys.readouterr()
+    assert "跳过无效运行目录: nope" in captured.err
+    text = captured.out
+    lines = text.splitlines()
+    assert "没有提示词" not in text
+    zzz = _header_index(lines, "coffee-wechat")
+    assert lines[zzz] == (
+        "zzz | coffee-wechat | v1 | 微信公众号 | prompt-template-v1 | mock | fixture-model | "
+        f"angles 2 痛点切入、卖点清单 | system_chars {len(system)} | user_chars {len(user)}"
+    )
+    assert lines[zzz + 1 : zzz + 9] == [
+        "system:",
+        "```text",
+        system,
+        "```",
+        "user:",
+        "```text",
+        "写一条小红书",
+        "不要新增功效",
+    ]
+    assert lines[zzz + 9] == "```"
+    blank = _header_index(lines, "fitness-douyin")
+    assert lines[blank] == (
+        "blank | fitness-douyin | v1 | 抖音 | — | index-backend | manifest-model | "
+        "angles 0 | system_chars — | user_chars —"
+    )
+    assert lines[blank + 1] == "system: —"
+    assert lines[blank + 2] == "user: —"
+    aaa = _header_index(lines, "sunscreen-xhs")
+    assert lines[aaa] == (
+        "aaa | sunscreen-xhs | v1 | 小红书 | prompt-template-v1 | openai | gpt-test | "
+        "angles 1 场景故事 | system_chars 3 | user_chars 3"
+    )
+    assert lines[aaa + 1 : aaa + 5] == ["system:", "```text", "系统甲", "```"]
+    assert lines[aaa + 5 : aaa + 9] == ["user:", "```text", "用户甲", "```"]
+    bare = _header_index(lines, "kidsnack-ecommerce")
+    assert lines[bare] == (
+        "bare | kidsnack-ecommerce | v1 | unknown | hand-template | — | — | "
+        f"angles 0 | system_chars {len(bare_system)} | user_chars 0"
+    )
+    assert lines[bare + 1 : bare + 5] == ["system:", "```text", bare_system, "```"]
+    assert lines[bare + 5 : bare + 9] == ["user:", "```text", "", "```"]
+    assert text.index("zzz |") < text.index("blank |") < text.index("aaa |") < text.index("bare |")
+    assert "quiet" not in text
+    assert "bad-brief" not in text
+    assert "bad |" not in text
+    assert "根目录提示词" not in text
+    assert "根目录系统" not in text
+    assert "stored-coffee" not in text
+    assert "INDEX SYSTEM SHOULD NOT APPEAR" not in text
+    assert "index-should-not-win" not in text
+    assert "prompts runs=6 listed=4 with_prompts=4 without_prompts=2" in text
+    assert "by_brief: coffee-wechat 1, fitness-douyin 1, kidsnack-ecommerce 1, sunscreen-xhs 1" in text
+    assert "by_channel: douyin 1, unknown 1, wechat 1, xiaohongshu 1" in text
+    assert "by_template: prompt-template-v1 2, hand-template 1, unknown 1" in text
+    assert "by_backend: index-backend 1, mock 1, openai 1, unknown 1" in text
+    assert f"note: {PROMPTS_INVENTORY_NOTE}" in text
+    assert "不是重新拼出来的模板" in text
+    assert "转化率" in text
+
+    code = main(["prompts", "--out", str(out), "--json"])
+    assert code == 0
+    raw = capsys.readouterr()
+    assert raw.err == ""
+    payload = json.loads(raw.out)
+    assert payload["n"] == 6
+    assert payload["n_with_prompts"] == 4
+    assert payload["n_without_prompts"] == 2
+    assert payload["n_listed"] == 4
+    assert payload["skipped"] == ["nope"]
+    assert payload["not_business_conversion"] is True
+    assert payload["note"] == PROMPTS_INVENTORY_NOTE
+    assert payload["kind"] == "stored_prompts"
+    assert payload["filters"]["run"] is None
+    assert payload["filters"]["version"] is None
+    assert payload["filters"]["channel"] is None
+    assert payload["filters"]["brief"] is None
+    assert payload["filters"]["template"] is None
+    assert payload["filters"]["backend"] is None
+    assert [row["run_id"] for row in payload["prompts"]] == ["zzz", "blank", "aaa", "bare"]
+    assert payload["prompts"][0]["brief_id"] == "coffee-wechat"
+    assert payload["prompts"][0]["channel"] == "wechat"
+    assert payload["prompts"][0]["channel_label"] == "微信公众号"
+    assert payload["prompts"][0]["backend"] == "mock"
+    assert payload["prompts"][0]["model"] == "fixture-model"
+    assert payload["prompts"][0]["angles"] == ["痛点切入", "卖点清单"]
+    assert payload["prompts"][0]["n_angles"] == 2
+    assert payload["prompts"][0]["user"] == user
+    assert payload["prompts"][0]["n_user_chars"] == len(user)
+    assert payload["prompts"][1]["template_id"] is None
+    assert payload["prompts"][1]["system"] is None
+    assert payload["prompts"][1]["user"] is None
+    assert payload["prompts"][1]["backend"] == "index-backend"
+    assert payload["prompts"][1]["model"] == "manifest-model"
+    assert payload["prompts"][1]["angles"] == []
+    assert payload["prompts"][3]["channel"] == "unknown"
+    assert payload["prompts"][3]["backend"] == ""
+    assert payload["prompts"][3]["user"] == ""
+    assert payload["prompts"][3]["n_user_chars"] == 0
+    assert "douyin" not in json.dumps(payload["prompts"][0], ensure_ascii=False)
+    assert "stored-coffee" not in json.dumps(payload["prompts"], ensure_ascii=False)
+
+    code = main(
+        [
+            "prompts",
+            "--channel",
+            "xhs",
+            "--brief",
+            "sunscreen-xhs",
+            "--template",
+            "prompt-template-v1",
+            "--backend",
+            "openai",
+            "--out",
+            str(out),
+        ]
+    )
+    assert code == 0
+    filtered = capsys.readouterr().out
+    assert "aaa | sunscreen-xhs | v1 | 小红书 | prompt-template-v1 | openai | gpt-test" in filtered
+    assert "用户甲" in filtered
+    assert "zzz |" not in filtered
+    assert "blank |" not in filtered
+    assert "bare |" not in filtered
+    assert "prompts runs=6 listed=1 with_prompts=4 without_prompts=2" in filtered
+
+    code = main(["prompts", "--brief", "sunscreen-xhs", "--channel", "wechat", "--out", str(out)])
+    assert code == 0
+    empty = capsys.readouterr().out
+    assert "没有提示词" in empty
+    assert "prompts runs=6 listed=0 with_prompts=4 without_prompts=2" in empty
+    assert "by_brief: —" in empty
+    assert "by_template: —" in empty
+    assert "by_backend: —" in empty
+    assert PROMPTS_INVENTORY_NOTE in empty
+
+    code = main(["prompts", "--channel", "unknown", "--out", str(out), "--json"])
+    assert code == 0
+    unknown = json.loads(capsys.readouterr().out)
+    assert [row["run_id"] for row in unknown["prompts"]] == ["bare"]
+    assert unknown["n_with_prompts"] == 4
+    assert unknown["n_listed"] == 1
+    assert unknown["prompts"][0]["channel"] == "unknown"
+
+    code = main(["prompts", "--channel", " XHS ", "--template", "hand-template", "--out", str(out)])
+    assert code == 0
+    missed = capsys.readouterr().out
+    assert "没有提示词" in missed
+    assert "prompts runs=6 listed=0 with_prompts=4 without_prompts=2" in missed
+
+    code = main(["prompts", "--backend", "", "--template", "hand-template", "--out", str(out), "--json"])
+    assert code == 0
+    blanks = json.loads(capsys.readouterr().out)
+    assert [row["run_id"] for row in blanks["prompts"]] == ["bare"]
+    assert blanks["prompts"][0]["backend"] == ""
+    assert blanks["n_with_prompts"] == 4
+    assert blanks["filters"]["backend"] == ""
+    assert blanks["filters"]["template"] == "hand-template"
+
+
+def test_prompts_named_missing_run_exits_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "out"
+    _write_prompt_run(
+        out,
+        "sun",
+        "sunscreen-xhs",
+        "2024-01-01T00:00:00+00:00",
+        "xiaohongshu",
+        "小红书",
+        {"template_id": "prompt-template-v1", "system": "系统", "user": "用户", "backend": "mock"},
+    )
+    code = main(["prompts", "missing-run", "--out", str(out)])
+    assert code == 2
+    assert "找不到运行" in capsys.readouterr().err
+
+    code = main(["prompts", "sun", "--version", "v9", "--out", str(out)])
+    assert code == 2
+    assert "版本索引里没有 v9" in capsys.readouterr().err
+
+    code = main(["prompts", "--version", "v1", "--out", str(out)])
+    assert code == 2
+    assert "--version 需要同时提供 run id" in capsys.readouterr().err
+
+    broken = out / "runs" / "broken"
+    broken.mkdir()
+    (broken / "manifest.json").write_text("{", encoding="utf-8")
+    (broken / "versions.json").write_text("{", encoding="utf-8")
+    code = main(["prompts", "broken", "--out", str(out)])
+    assert code == 2
+    assert "无法读取" in capsys.readouterr().err
+
+
+def test_prompts_selects_latest_version(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "out"
+    run = out / "runs" / "sun"
+    for version, system, user in (("v1", "旧系统", "旧用户"), ("v2", "新系统", "新用户保留声明")):
+        directory = run / "versions" / version
+        directory.mkdir(parents=True)
+        _write_json(
+            directory / "prompts.json",
+            {
+                "template_id": f"template-{version}",
+                "system": system,
+                "user": user,
+                "backend": "mock",
+                "model": version,
+                "angles": ["痛点切入"],
+            },
+        )
+    _write_json(
+        run / "manifest.json",
+        {"run_id": "sun", "brief_id": "sunscreen-xhs", "channel": "xiaohongshu", "channel_label": "小红书"},
+    )
+    _write_json(
+        run / "versions.json",
+        {
+            "run_id": "sun",
+            "versions": [
+                {
+                    "version": "v1",
+                    "created_at": "2024-01-01T00:00:00+00:00",
+                    "channel": "wechat",
+                    "channel_label": "微信公众号",
+                    "backend": "old-backend",
+                },
+                {
+                    "version": "v2",
+                    "created_at": "2024-02-01T00:00:00+00:00",
+                    "channel": "xiaohongshu",
+                    "channel_label": "小红书",
+                    "backend": "index-backend",
+                },
+            ],
+        },
+    )
+    _write_json(run / "prompts.json", {"template_id": "root-template", "system": "根目录系统", "user": "根目录提示词"})
+    quiet = out / "runs" / "quiet"
+    quiet.mkdir(parents=True)
+    _write_json(quiet / "manifest.json", {"run_id": "quiet", "brief_id": "coffee-wechat"})
+    _write_json(
+        quiet / "versions.json",
+        {
+            "run_id": "quiet",
+            "versions": [{"version": "v1", "created_at": "2024-03-01T00:00:00+00:00"}],
+        },
+    )
+
+    code = main(["prompts", "--out", str(out)])
+    assert code == 0
+    text = capsys.readouterr().out
+    assert (
+        "sun | sunscreen-xhs | v2 | 小红书 | template-v2 | mock | v2 | "
+        "angles 1 痛点切入 | system_chars 3 | user_chars 7"
+    ) in text
+    assert "新系统" in text
+    assert "新用户保留声明" in text
+    assert "旧用户" not in text
+    assert "旧系统" not in text
+    assert "根目录提示词" not in text
+    assert "根目录系统" not in text
+    assert "prompts runs=2 listed=1 with_prompts=1 without_prompts=1" in text
+
+    code = main(["prompts", "sun", "--version", "v1", "--out", str(out), "--json"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["n"] == 1
+    assert payload["n_with_prompts"] == 1
+    assert payload["prompts"][0]["version"] == "v1"
+    assert payload["prompts"][0]["template_id"] == "template-v1"
+    assert payload["prompts"][0]["system"] == "旧系统"
+    assert payload["prompts"][0]["user"] == "旧用户"
+    assert payload["prompts"][0]["backend"] == "mock"
+    assert payload["prompts"][0]["model"] == "v1"
+    assert payload["prompts"][0]["channel"] == "wechat"
+    assert payload["prompts"][0]["channel_label"] == "微信公众号"
+    assert "新用户保留声明" not in json.dumps(payload["prompts"], ensure_ascii=False)
+    assert "根目录提示词" not in json.dumps(payload["prompts"], ensure_ascii=False)
+
+
+def test_prompts_continue_run_prints_stored_revision_note(
+    briefs_dir: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("prompts must not rebuild a template, extract, or call a model")
+
+    out = tmp_path / "out"
+    comment = "保留声明，删掉多余修饰"
+    assert (
+        main(
+            [
+                "run",
+                str(briefs_dir / "sunscreen-xhs.yaml"),
+                "--mock",
+                "--run-id",
+                "demo-sunscreen",
+                "--out",
+                str(out),
+                "--comment",
+                "初稿",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert (
+        main(
+            [
+                "run",
+                str(briefs_dir / "sunscreen-xhs.yaml"),
+                "--mock",
+                "--continue-run",
+                "demo-sunscreen",
+                "--reviewer",
+                "林可",
+                "--comment",
+                comment,
+                "--out",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    v1_path = out / "runs" / "demo-sunscreen" / "versions" / "v1" / "prompts.json"
+    v2_path = out / "runs" / "demo-sunscreen" / "versions" / "v2" / "prompts.json"
+    root_path = out / "runs" / "demo-sunscreen" / "prompts.json"
+    v1_prompts = json.loads(v1_path.read_text(encoding="utf-8"))
+    v2_prompts = json.loads(v2_path.read_text(encoding="utf-8"))
+    assert comment not in v1_prompts["user"]
+    assert "审阅意见" not in v1_prompts["user"]
+    assert comment in v2_prompts["user"]
+    assert v2_prompts["user"] != v1_prompts["user"]
+    assert v2_prompts["backend"] == "mock"
+    assert v2_prompts["template_id"]
+    original_user = v2_prompts["user"]
+    original_system = v2_prompts["system"]
+    extract_module = importlib.import_module("mcw.stages.extract")
+    generate_module = importlib.import_module("mcw.stages.generate")
+    templates_module = importlib.import_module("mcw.prompts.templates")
+    monkeypatch.setattr(extract_module, "extract", fail)
+    monkeypatch.setattr(generate_module, "prepare_generation", fail)
+    monkeypatch.setattr(generate_module, "build_prompts", fail)
+    monkeypatch.setattr(templates_module, "build_prompts", fail)
+    monkeypatch.setattr("mcw.pipeline.extract", fail)
+    monkeypatch.setattr("mcw.pipeline.prepare_generation", fail)
+    monkeypatch.setattr("mcw.cli.extract", fail)
+    monkeypatch.setattr("mcw.cli.load_brief", fail)
+    monkeypatch.setattr("mcw.schema.load_brief", fail)
+    monkeypatch.setattr("mcw.models.ExtractedFacts.from_dict", fail)
+    monkeypatch.setattr("mcw.cli.rescore_version", fail)
+    monkeypatch.setattr("mcw.store.score_text_card", fail)
+    monkeypatch.setattr("mcw.scoring.rubric.score_text", fail)
+    monkeypatch.setattr("mcw.risk.rules.run_rules", fail)
+    monkeypatch.setattr("mcw.textutil.char_count", fail)
+    monkeypatch.setattr("urllib.request.urlopen", fail)
+    before = _snapshot(out)
+    code = main(["prompts", "--out", str(out)])
+    assert code == 0
+    assert _snapshot(out) == before
+    captured = capsys.readouterr()
+    text = captured.out
+    assert captured.err == ""
+    assert "没有提示词" not in text
+    assert PROMPTS_INVENTORY_NOTE in text
+    assert "不是重新拼出来的模板" in text
+    assert "转化率" in text
+    assert "prompts runs=1 listed=1 with_prompts=1 without_prompts=0" in text
+    assert "demo-sunscreen | sunscreen-xhs | v2 | 小红书" in text
+    assert v2_prompts["template_id"] in text
+    assert "| mock |" in text
+    assert original_system in text
+    assert original_user in text
+    assert comment in text
+    headers = [line for line in text.splitlines() if line.startswith("demo-sunscreen |")]
+    assert headers
+    assert all("| v2 |" in line for line in headers)
+    assert all("| v1 |" not in line for line in headers)
+
+    code = main(["prompts", "--out", str(out), "--json"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["kind"] == "stored_prompts"
+    assert payload["not_business_conversion"] is True
+    assert payload["note"] == PROMPTS_INVENTORY_NOTE
+    assert payload["n"] == 1
+    assert payload["n_listed"] == 1
+    assert payload["n_with_prompts"] == 1
+    row = payload["prompts"][0]
+    assert row["run_id"] == "demo-sunscreen"
+    assert row["version"] == "v2"
+    assert row["brief_id"] == "sunscreen-xhs"
+    assert row["template_id"] == v2_prompts["template_id"]
+    assert row["backend"] == "mock"
+    assert row["system"] == original_system
+    assert row["user"] == original_user
+    assert comment in row["user"]
+    assert row["user"] != v1_prompts["user"]
+    assert row["angles"] == v2_prompts["angles"]
+    assert row["n_angles"] == len(v2_prompts["angles"])
+    assert row["n_user_chars"] == len(original_user)
+    assert row["channel"] == "xiaohongshu"
+
+    tampered_user = "ONLY-THE-STORED-SHEET\n" + comment
+    tampered_system = "STORED-SYSTEM-NOT-A-TEMPLATE"
+    v2_prompts["user"] = tampered_user
+    v2_prompts["system"] = tampered_system
+    v2_path.write_text(json.dumps(v2_prompts, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    code = main(["prompts", "demo-sunscreen", "--out", str(out)])
+    assert code == 0
+    tampered_text = capsys.readouterr().out
+    assert tampered_user in tampered_text
+    assert tampered_system in tampered_text
+    assert original_user not in tampered_text
+    assert "请基于下列事实清单" not in tampered_text
+    assert json.loads(root_path.read_text(encoding="utf-8"))["user"] == original_user
+    assert original_user not in tampered_text
+
+    code = main(["prompts", "demo-sunscreen", "--version", "v1", "--out", str(out), "--json"])
+    assert code == 0
+    older = json.loads(capsys.readouterr().out)
+    assert older["prompts"][0]["version"] == "v1"
+    assert older["prompts"][0]["user"] == v1_prompts["user"]
+    assert comment not in older["prompts"][0]["user"]
+    assert tampered_user not in older["prompts"][0]["user"]
+
+
+def test_prompts_help(capsys: pytest.CaptureFixture[str]) -> None:
+    code = main(["prompts", "--help"])
+    assert code == 0
+    text = capsys.readouterr().out
+    assert "--out" in text
+    assert "--json" in text
+    assert "--version" in text
+    assert "--channel" in text
+    assert "--brief" in text
+    assert "--template" in text
+    assert "--backend" in text
+    assert "只读" in text
+    assert "不调用模型" in text
+    assert "不重新拼模板" in text
+    assert "不是转化率" in text
+
+    code = main(["--help"])
+    assert code == 0
+    assert "prompts" in capsys.readouterr().out
+
+
+def _write_prompt_run(
+    out: Path,
+    run_id: str,
+    brief_id: str,
+    created_at: str,
+    channel: str | None,
+    channel_label: str | None,
+    prompts: object | None,
+    *,
+    raw_prompts: str | None = None,
+    record_extra: dict | None = None,
+    manifest_extra: dict | None = None,
+) -> None:
+    run = out / "runs" / run_id
+    version_dir = run / "versions" / "v1"
+    version_dir.mkdir(parents=True, exist_ok=True)
+    manifest: dict = {"run_id": run_id, "brief_id": brief_id}
+    record: dict = {
+        "version": "v1",
+        "created_at": created_at,
+        "approval_status": "pending",
+        "overall_score": 100,
+    }
+    if channel is not None:
+        manifest["channel"] = channel
+        record["channel"] = channel
+    if channel_label is not None:
+        manifest["channel_label"] = channel_label
+        record["channel_label"] = channel_label
+    if manifest_extra:
+        manifest.update(manifest_extra)
+    if record_extra:
+        record.update(record_extra)
+    _write_json(run / "manifest.json", manifest)
+    _write_json(run / "versions.json", {"run_id": run_id, "versions": [record]})
+    if raw_prompts is not None:
+        (version_dir / "prompts.json").write_text(raw_prompts, encoding="utf-8")
+    elif prompts is not None:
+        _write_json(version_dir / "prompts.json", prompts)

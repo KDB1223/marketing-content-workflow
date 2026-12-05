@@ -1,4 +1,4 @@
-"""Command line: mcw run | score | compare | list-versions | list-runs | list-briefs | stats | failures | list-findings | list-drafts | show | facts | scores | approvals.
+"""Command line: mcw run | score | compare | list-versions | list-runs | list-briefs | stats | failures | list-findings | list-drafts | show | facts | scores | approvals | prompts.
 
 ``mcw list-briefs`` inventories Brief files in a directory (default ``briefs/``).
 It validates each file with the existing schema loader. It does not call a
@@ -45,6 +45,12 @@ selection, including pending stubs. It reads the version index and
 ``approval.json`` only. It does not rewrite confirmation, call a model,
 recompute the rubric, or re-run risk rules. Confirmation is a review record,
 not a publish gate and not a conversion rate.
+
+``mcw prompts`` inventories the prompt bundle recorded in ``prompts.json``
+for that same selection. It reads saved artifacts only. It does not call a
+model, rebuild the template, load the Brief file, or re-run extract. The rows
+are the prompts that were recorded for the generator, not a rebuilt template
+and not a conversion rate.
 """
 
 from __future__ import annotations
@@ -72,6 +78,7 @@ from mcw.store import (
     inventory_drafts,
     inventory_facts,
     inventory_failures,
+    inventory_prompts,
     inventory_scores,
     inventory_findings,
     list_saved_runs,
@@ -258,6 +265,21 @@ def build_parser() -> argparse.ArgumentParser:
     approvals.add_argument("--out", default=".mcw")
     approvals.add_argument("--json", action="store_true", dest="as_json")
     approvals.set_defaults(handler=cmd_approvals)
+
+    prompts_help = (
+        "列出已保存的 prompts.json 提示词。"
+        "只读存档，不调用模型，不重新拼模板，也不是转化率。"
+    )
+    prompts = sub.add_parser("prompts", help=prompts_help, description=prompts_help)
+    prompts.add_argument("run", nargs="?", default=None, help="只看这一次运行；默认扫描全部")
+    prompts.add_argument("--version", default=None, help="配合 run id，默认该运行的最新版")
+    prompts.add_argument("--channel", default=None, help="按渠道 id、中文名或别名过滤")
+    prompts.add_argument("--brief", dest="brief_id", default=None, help="按 Brief.id 精确过滤")
+    prompts.add_argument("--template", default=None, help="按已保存的 template_id 精确过滤")
+    prompts.add_argument("--backend", default=None, help="按已保存的 backend 精确过滤")
+    prompts.add_argument("--out", default=".mcw")
+    prompts.add_argument("--json", action="store_true", dest="as_json")
+    prompts.set_defaults(handler=cmd_prompts)
     return parser
 
 
@@ -704,6 +726,87 @@ def cmd_approvals(args: argparse.Namespace) -> int:
     print("by_channel: " + _format_breakdown(payload["by_channel"], "channel"))
     print(f"note: {payload['note']}")
     return 0
+
+
+def cmd_prompts(args: argparse.Namespace) -> int:
+    payload = inventory_prompts(
+        Path(args.out),
+        run_id=args.run,
+        version=args.version,
+        channel=args.channel,
+        brief=args.brief_id,
+        template=args.template,
+        backend=args.backend,
+    )
+    if args.as_json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    for name in payload["skipped"]:
+        print(f"跳过无效运行目录: {name}", file=sys.stderr)
+    if not payload["prompts"]:
+        print("没有提示词")
+    else:
+        for item in payload["prompts"]:
+            _print_prompt_sheet(item)
+    print(
+        "prompts runs={n} listed={listed} with_prompts={with_prompts} without_prompts={without}".format(
+            n=payload["n"],
+            listed=payload["n_listed"],
+            with_prompts=payload["n_with_prompts"],
+            without=payload["n_without_prompts"],
+        )
+    )
+    print("by_brief: " + _format_breakdown(payload["by_brief"], "brief_id"))
+    print("by_channel: " + _format_breakdown(payload["by_channel"], "channel"))
+    print("by_template: " + _format_breakdown(payload["by_template"], "template_id"))
+    print("by_backend: " + _format_breakdown(payload["by_backend"], "backend"))
+    print(f"note: {payload['note']}")
+    return 0
+
+
+def _print_prompt_sheet(item: dict) -> None:
+    print(_format_prompt_header(item))
+    _print_labeled_stored_text("system", item.get("system"))
+    _print_labeled_stored_text("user", item.get("user"))
+
+
+def _format_prompt_header(item: dict) -> str:
+    parts = [
+        _cell(item.get("run_id")),
+        _cell(item.get("brief_id")),
+        _cell(item.get("version")),
+        _cell(item.get("channel_label")),
+        _cell(item.get("template_id")),
+        _cell(item.get("backend")),
+        _cell(item.get("model")),
+        _format_prompt_angles(item),
+        f"system_chars {_count_cell(item.get('n_system_chars'))}",
+        f"user_chars {_count_cell(item.get('n_user_chars'))}",
+    ]
+    return " | ".join(parts)
+
+
+def _format_prompt_angles(item: dict) -> str:
+    angles = item.get("angles")
+    count = _count_cell(item.get("n_angles"))
+    if not isinstance(angles, list):
+        return f"angles {count}"
+    names = [angle for angle in angles if isinstance(angle, str) and angle]
+    if not names:
+        return f"angles {count}"
+    return f"angles {count} " + "、".join(names)
+
+
+def _print_labeled_stored_text(label: str, text: object) -> None:
+    if not isinstance(text, str):
+        print(f"{label}: —")
+        return
+    print(f"{label}:")
+    print("```text")
+    sys.stdout.write(text)
+    if not text.endswith("\n"):
+        sys.stdout.write("\n")
+    print("```")
 
 
 def _format_approval_row(item: dict) -> str:

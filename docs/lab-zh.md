@@ -155,6 +155,7 @@ python3 -m mcw show
 python3 -m mcw facts
 python3 -m mcw scores
 python3 -m mcw approvals
+python3 -m mcw prompts
 python3 -m mcw compare lab-card --left v1 --right v2
 ```
 
@@ -181,6 +182,8 @@ python3 -m mcw compare lab-card --left v1 --right v2
 `mcw scores` 回答的是分数本身：选中版本的 `scores.json` 里，每一份草稿已经记下的四个维度和总分是多少。它仍是只读，先读 `manifest.json` 和 `versions.json`，再读该版本的 `scores.json`，按文件顺序列出每一条，不限于 `best_draft_id`。它不调用模型，不重算量表，也不重跑风险规则。和 `mcw score --run` 的差别是：`score --run` 会按正文再算一遍；`scores` 只打印已经写好的数，改过的存档就按改过的数显示，不会悄悄改回去。变体或角度缺了，才用 `drafts.json` 或版本索引上的 `variant_scores` 补，补不到就留空。文件缺失或不是对象时，这次运行记为没有分数，不会现编一行。默认仍是每条运行的最新版本。`mcw scores <run> [--version v1]` 只看这一条。`--draft`、`--variant`、`--brief`、`--channel` 同时生效。`--channel` 接受规范渠道 id、中文渠道名或 `CHANNEL_ALIASES` 里的别名（例如 `xhs`）；旧索引没有渠道时是 `unknown`，只匹配 `unknown`。没有命中，或版本里本来就没有分数行，都打印 `没有分数`，退出码仍是 0。有分数和没有分数的运行数在过滤之前就算好。这些数字是已保存的离线内容分，不是投放转化率。
 
 `mcw approvals` 回答的是确认记录本身：选中版本上已经记下的状态、审阅人、备注、选中的草稿、决定时间和来源，含 pending 存根。它仍是只读，先读 `manifest.json` 和 `versions.json`，再读该版本的 `approval.json`，不调用模型，也不改写确认。文件缺失、读不出来或不是对象时，这一行仍然保留，能从版本索引补上的字段照实列出，其余留空。默认仍是每条运行的最新版本。`mcw approvals <run> [--version v1]` 只看这一条。`--status`、`--reviewer`、`--draft`、`--brief`、`--channel` 同时生效。`--status` 按存下来的字符串精确匹配，不拒绝 pending、approved、rejected 以外的值。`--channel` 接受规范渠道 id、中文渠道名或 `CHANNEL_ALIASES` 里的别名（例如 `xhs`）；旧索引没有渠道时是 `unknown`，只匹配 `unknown`。没有命中，或存档里本来就没有版本，都打印 `没有确认`，退出码仍是 0。加载到的版本数在过滤之前就算好。这些行是已保存的审阅记录，不是发布闸门，不是离线内容分，也不是投放转化率。
+
+`mcw prompts` 回答的是生成阶段记下的提示词：选中版本的 `prompts.json` 里，系统提示词、用户提示词、模板 id、角度、后端和模型当时写了什么。它仍是只读，先读 `manifest.json` 和 `versions.json`，再读该版本的 `prompts.json`，不调用模型，也不调用 `build_prompts()`。文件缺失或不是对象时，这次运行记为没有提示词，不会按 `templates.py` 现编一份。续写备注不是「初稿」时，v2 的 `user` 里会有当时写下的审阅意见；这里打印的是档案里的那一句，不是用 v1 重新拼出来的。默认仍是每条运行的最新版本。`mcw prompts <run> [--version v1]` 只看这一条。`--brief`、`--channel`、`--template`、`--backend` 同时生效。`--channel` 接受规范渠道 id、中文渠道名或 `CHANNEL_ALIASES` 里的别名（例如 `xhs`）；旧索引没有渠道时是 `unknown`，只匹配 `unknown`。没有命中，或版本里本来就没有可用的 `prompts.json`，都打印 `没有提示词`，退出码仍是 0。有提示词和没有提示词的运行数在过滤之前就算好。这些行是已保存的提示词，不是重新拼出来的模板，不是离线内容分，也不是投放转化率。
 
 对照 Markdown 含审阅备注、推荐变体各维加减分、按变体的 unified diff，以及消除或新出现的检查项。开头重复离线分说明，避免把 `+0` 读成「转化没变」或把 `-6` 读成「少卖了 6%」。
 

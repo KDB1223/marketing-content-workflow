@@ -12,11 +12,13 @@ from mcw.store import (
     APPROVALS_INVENTORY_NOTE,
     FACTS_INVENTORY_NOTE,
     FINDINGS_INVENTORY_NOTE,
+    PROMPTS_INVENTORY_NOTE,
     inventory_approvals,
     inventory_drafts,
     inventory_facts,
     inventory_failures,
     inventory_findings,
+    inventory_prompts,
     inventory_scores,
     list_saved_runs,
     show_drafts,
@@ -4313,3 +4315,843 @@ def test_inventory_approvals_named_run_errors(tmp_path: Path) -> None:
     assert payload["kind"] == "stored_approvals"
     assert payload["note"] == APPROVALS_INVENTORY_NOTE
     assert payload["not_business_conversion"] is True
+
+
+_PROMPT_ROW_KEYS = [
+    "run_id",
+    "brief_id",
+    "version",
+    "channel",
+    "channel_label",
+    "template_id",
+    "backend",
+    "model",
+    "angles",
+    "n_angles",
+    "system",
+    "user",
+    "n_system_chars",
+    "n_user_chars",
+]
+
+
+def _forbid_prompts_rebuild(*_args: object, **_kwargs: object) -> None:
+    raise AssertionError("prompts must not rebuild a template, extract, or call a model")
+
+
+def _patch_prompts_boundaries(monkeypatch: pytest.MonkeyPatch) -> None:
+    extract_module = importlib.import_module("mcw.stages.extract")
+    generate_module = importlib.import_module("mcw.stages.generate")
+    templates_module = importlib.import_module("mcw.prompts.templates")
+    monkeypatch.setattr(extract_module, "extract", _forbid_prompts_rebuild)
+    monkeypatch.setattr("mcw.pipeline.extract", _forbid_prompts_rebuild)
+    monkeypatch.setattr("mcw.pipeline.prepare_generation", _forbid_prompts_rebuild)
+    monkeypatch.setattr(generate_module, "prepare_generation", _forbid_prompts_rebuild)
+    monkeypatch.setattr(generate_module, "build_prompts", _forbid_prompts_rebuild)
+    monkeypatch.setattr(templates_module, "build_prompts", _forbid_prompts_rebuild)
+    monkeypatch.setattr("mcw.schema.load_brief", _forbid_prompts_rebuild)
+    monkeypatch.setattr("mcw.models.ExtractedFacts.from_dict", _forbid_prompts_rebuild)
+    monkeypatch.setattr("mcw.scoring.rubric.score_text", _forbid_prompts_rebuild)
+    monkeypatch.setattr("mcw.store.score_text_card", _forbid_prompts_rebuild)
+    monkeypatch.setattr("mcw.risk.rules.run_rules", _forbid_prompts_rebuild)
+    monkeypatch.setattr("mcw.textutil.char_count", _forbid_prompts_rebuild)
+    monkeypatch.setattr("urllib.request.urlopen", _forbid_prompts_rebuild)
+
+
+def test_inventory_prompts_empty(tmp_path: Path) -> None:
+    payload = inventory_prompts(tmp_path / "missing")
+    assert payload["prompts"] == []
+    assert payload["skipped"] == []
+    assert payload["n"] == 0
+    assert payload["n_with_prompts"] == 0
+    assert payload["n_without_prompts"] == 0
+    assert payload["n_listed"] == 0
+    assert payload["by_brief"] == []
+    assert payload["by_channel"] == []
+    assert payload["by_template"] == []
+    assert payload["by_backend"] == []
+    assert payload["filters"] == {
+        "run": None,
+        "version": None,
+        "channel": None,
+        "brief": None,
+        "template": None,
+        "backend": None,
+    }
+    assert list(payload) == [
+        "kind",
+        "n",
+        "n_with_prompts",
+        "n_without_prompts",
+        "n_listed",
+        "by_brief",
+        "by_channel",
+        "by_template",
+        "by_backend",
+        "filters",
+        "skipped",
+        "prompts",
+        "note",
+        "not_business_conversion",
+    ]
+    assert payload["kind"] == "stored_prompts"
+    assert payload["note"] == PROMPTS_INVENTORY_NOTE
+    assert "prompts.json" in payload["note"]
+    assert "提示词" in payload["note"]
+    assert "不是重新拼出来的模板" in payload["note"]
+    assert "离线内容分" in payload["note"]
+    assert "转化率" in payload["note"]
+    assert payload["not_business_conversion"] is True
+
+
+def test_inventory_prompts_lists_stored_bundles_and_keeps_counts_under_filters(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_prompts_boundaries(monkeypatch)
+    out = tmp_path / "out"
+    _save(
+        out,
+        "zzz",
+        "coffee-wechat",
+        [
+            _version(
+                "v1",
+                created_at="2024-01-01T00:00:00+00:00",
+                channel="douyin",
+                channel_label="抖音",
+                backend="old-backend",
+                model="old-model",
+            ),
+            _version(
+                "v2",
+                created_at="2024-01-02T00:00:00+00:00",
+                channel="wechat",
+                channel_label="微信公众号",
+                backend="index-backend",
+                model="index-model",
+                system="INDEX SYSTEM SHOULD NOT APPEAR",
+                user="INDEX USER SHOULD NOT APPEAR",
+                template_id="index-template-should-not-appear",
+                angles=["index-angle"],
+            ),
+        ],
+        channel="wechat",
+        channel_label="微信公众号",
+        backend="manifest-backend",
+        model="manifest-model",
+    )
+    _version_artifact(
+        out,
+        "zzz",
+        "v1",
+        "prompts.json",
+        {
+            "template_id": "prompt-template-v0",
+            "system": "旧系统",
+            "user": "旧用户",
+            "backend": "old-backend",
+            "model": "old-model",
+            "angles": ["旧角度"],
+        },
+    )
+    _version_artifact(
+        out,
+        "zzz",
+        "v2",
+        "prompts.json",
+        {
+            "template_id": "prompt-template-v1",
+            "system": "只用事实",
+            "user": "写一条\n不要新增",
+            "backend": "file-backend",
+            "model": "file-model",
+            "angles": ["痛点切入", 2, "", "卖点清单", None],
+            "channel": "douyin",
+            "brief_id": "stored-coffee",
+            "extra_ignored": "nope",
+        },
+    )
+    _version_artifact(
+        out,
+        "zzz",
+        "v2",
+        "version.json",
+        {"backend": "version-json-should-not-win", "model": "version-json-model", "system": "VERSION JSON SYSTEM"},
+    )
+    _version_artifact(
+        out,
+        "zzz",
+        "v2",
+        "drafts.json",
+        {"backend": "drafts-backend", "model": "drafts-model-should-not-win"},
+    )
+    _version_artifact(
+        out,
+        "zzz",
+        "v2",
+        "extracted.json",
+        {"fact_lines": ["EXTRACTED FACT SHOULD NOT APPEAR"], "product_name": "不该进提示词"},
+    )
+    _write(
+        out / "runs" / "zzz" / "prompts.json",
+        {"template_id": "root-template", "system": "根目录系统", "user": "根目录提示词", "backend": "root-backend"},
+    )
+    _save(
+        out,
+        "quiet",
+        "kidsnack-ecommerce",
+        [_version("v1", created_at="2024-03-01T00:00:00+00:00", channel="ecommerce", channel_label="电商详情")],
+        channel="ecommerce",
+        channel_label="电商详情",
+    )
+    _write(
+        out / "runs" / "quiet" / "prompts.json",
+        {"template_id": "root-only", "system": "只在根目录", "user": "根目录不该出现"},
+    )
+    _save(
+        out,
+        "part",
+        "creditcard-official",
+        [
+            _version(
+                "v1",
+                created_at="2024-04-01T00:00:00+00:00",
+                channel="official_site",
+                channel_label="官网",
+                backend="index-backend",
+                model="index-model",
+                system="INDEX SYSTEM SHOULD NOT APPEAR",
+                user="INDEX USER SHOULD NOT APPEAR",
+                template_id="index-template-should-not-appear",
+                angles=["index-angle"],
+            )
+        ],
+        channel="official_site",
+        channel_label="官网",
+        backend="manifest-backend",
+        model="manifest-model",
+    )
+    _version_artifact(
+        out,
+        "part",
+        "v1",
+        "prompts.json",
+        {
+            "template_id": 12,
+            "system": None,
+            "user": "  ",
+            "backend": 3,
+            "model": False,
+            "angles": "痛点切入",
+            "channel": "douyin",
+            "brief_id": "not-the-index",
+            "extra_ignored": "nope",
+        },
+    )
+    _version_artifact(
+        out,
+        "part",
+        "v1",
+        "version.json",
+        {"backend": "version-json-should-not-win", "model": "version-json-model"},
+    )
+    _version_artifact(
+        out,
+        "part",
+        "v1",
+        "drafts.json",
+        {"model": "drafts-model-should-not-win", "backend": "drafts-backend"},
+    )
+    _save(
+        out,
+        "aaa",
+        "sunscreen-xhs",
+        [
+            _version(
+                "v1",
+                created_at="2024-05-01T00:00:00+00:00",
+                channel="xiaohongshu",
+                channel_label="小红书",
+                backend="other-backend",
+                model="aaa-index-model",
+            )
+        ],
+        channel="xiaohongshu",
+        channel_label="小红书",
+        backend="manifest-backend",
+        model="manifest-model",
+    )
+    _version_artifact(
+        out,
+        "aaa",
+        "v1",
+        "prompts.json",
+        {
+            "template_id": "prompt-template-v1",
+            "system": "系统甲",
+            "user": "用户甲",
+            "backend": "mock",
+            "model": None,
+            "angles": ["场景故事", ""],
+        },
+    )
+    _save(
+        out,
+        "bare",
+        "fitness-douyin",
+        [
+            _version(
+                "v1",
+                created_at="2024-06-01T00:00:00+00:00",
+                backend="index-should-not-win",
+                model="index-model-should-not-win",
+            )
+        ],
+        backend="manifest-should-not-win",
+        model="manifest-model-should-not-win",
+    )
+    _version_artifact(
+        out,
+        "bare",
+        "v1",
+        "prompts.json",
+        {
+            "template_id": "hand-template",
+            "system": "燕麦系统",
+            "user": "",
+            "backend": "",
+            "model": "",
+            "angles": ["", "配料"],
+        },
+    )
+    (out / "runs" / "empty-junk").mkdir(parents=True)
+
+    before = _tree(out)
+    payload = inventory_prompts(out)
+    assert _tree(out) == before
+    assert payload["skipped"] == list_saved_runs(out)["skipped"] == ["empty-junk"]
+    assert payload["kind"] == "stored_prompts"
+    assert payload["n"] == 5
+    assert payload["n_with_prompts"] == 4
+    assert payload["n_without_prompts"] == 1
+    assert payload["n_listed"] == 4
+    assert [row["run_id"] for row in payload["prompts"]] == ["zzz", "part", "aaa", "bare"]
+    assert [row["version"] for row in payload["prompts"]] == ["v2", "v1", "v1", "v1"]
+    assert list(payload["prompts"][0]) == _PROMPT_ROW_KEYS
+    coffee = payload["prompts"][0]
+    assert coffee["brief_id"] == "coffee-wechat"
+    assert coffee["channel"] == "wechat"
+    assert coffee["channel_label"] == "微信公众号"
+    assert coffee["template_id"] == "prompt-template-v1"
+    assert coffee["backend"] == "file-backend"
+    assert coffee["model"] == "file-model"
+    assert coffee["angles"] == ["痛点切入", "", "卖点清单"]
+    assert coffee["n_angles"] == 3
+    assert coffee["system"] == "只用事实"
+    assert coffee["user"] == "写一条\n不要新增"
+    assert coffee["n_system_chars"] == len("只用事实")
+    assert coffee["n_user_chars"] == len("写一条\n不要新增")
+    assert "extra_ignored" not in coffee
+    partial = payload["prompts"][1]
+    assert list(partial) == _PROMPT_ROW_KEYS
+    assert partial["brief_id"] == "creditcard-official"
+    assert partial["channel"] == "official_site"
+    assert partial["channel_label"] == "官网"
+    assert partial["template_id"] is None
+    assert partial["backend"] == "index-backend"
+    assert partial["model"] == "index-model"
+    assert partial["angles"] == []
+    assert partial["n_angles"] == 0
+    assert partial["system"] is None
+    assert partial["user"] == "  "
+    assert partial["n_system_chars"] is None
+    assert partial["n_user_chars"] == 2
+    sunscreen = payload["prompts"][2]
+    assert sunscreen["brief_id"] == "sunscreen-xhs"
+    assert sunscreen["channel"] == "xiaohongshu"
+    assert sunscreen["template_id"] == "prompt-template-v1"
+    assert sunscreen["backend"] == "mock"
+    assert sunscreen["model"] == "aaa-index-model"
+    assert sunscreen["angles"] == ["场景故事", ""]
+    assert sunscreen["n_angles"] == 2
+    assert sunscreen["system"] == "系统甲"
+    assert sunscreen["user"] == "用户甲"
+    bare = payload["prompts"][3]
+    assert bare["brief_id"] == "fitness-douyin"
+    assert bare["channel"] == "unknown"
+    assert bare["channel_label"] == "unknown"
+    assert bare["template_id"] == "hand-template"
+    assert bare["backend"] == ""
+    assert bare["model"] == ""
+    assert bare["angles"] == ["", "配料"]
+    assert bare["n_angles"] == 2
+    assert bare["system"] == "燕麦系统"
+    assert bare["user"] == ""
+    assert bare["n_user_chars"] == 0
+    dumped = json.dumps(payload["prompts"], ensure_ascii=False)
+    for absent in (
+        "旧用户",
+        "旧系统",
+        "根目录提示词",
+        "根目录系统",
+        "只在根目录",
+        "根目录不该出现",
+        "stored-coffee",
+        "not-the-index",
+        "INDEX SYSTEM SHOULD NOT APPEAR",
+        "INDEX USER SHOULD NOT APPEAR",
+        "index-template-should-not-appear",
+        "index-angle",
+        "version-json-should-not-win",
+        "version-json-model",
+        "VERSION JSON SYSTEM",
+        "drafts-model-should-not-win",
+        "drafts-backend",
+        "EXTRACTED FACT SHOULD NOT APPEAR",
+        "不该进提示词",
+        "index-should-not-win",
+        "index-model-should-not-win",
+        "manifest-should-not-win",
+        "manifest-model-should-not-win",
+        "other-backend",
+        "manifest-backend",
+        "manifest-model",
+        "root-template",
+        "root-backend",
+        "root-only",
+    ):
+        assert absent not in dumped
+    assert "douyin" not in json.dumps(coffee, ensure_ascii=False)
+    assert payload["by_brief"] == [
+        {"brief_id": "coffee-wechat", "count": 1},
+        {"brief_id": "creditcard-official", "count": 1},
+        {"brief_id": "fitness-douyin", "count": 1},
+        {"brief_id": "sunscreen-xhs", "count": 1},
+    ]
+    assert payload["by_channel"] == [
+        {"channel": "official_site", "count": 1},
+        {"channel": "unknown", "count": 1},
+        {"channel": "wechat", "count": 1},
+        {"channel": "xiaohongshu", "count": 1},
+    ]
+    assert payload["by_template"] == [
+        {"template_id": "prompt-template-v1", "count": 2},
+        {"template_id": "hand-template", "count": 1},
+        {"template_id": "unknown", "count": 1},
+    ]
+    assert payload["by_backend"] == [
+        {"backend": "file-backend", "count": 1},
+        {"backend": "index-backend", "count": 1},
+        {"backend": "mock", "count": 1},
+        {"backend": "unknown", "count": 1},
+    ]
+    assert payload["note"] == PROMPTS_INVENTORY_NOTE
+    assert payload["not_business_conversion"] is True
+
+    filtered = inventory_prompts(
+        out,
+        channel="xhs",
+        brief="sunscreen-xhs",
+        template="prompt-template-v1",
+        backend="mock",
+    )
+    assert [row["run_id"] for row in filtered["prompts"]] == ["aaa"]
+    assert filtered["n"] == 5
+    assert filtered["n_with_prompts"] == 4
+    assert filtered["n_without_prompts"] == 1
+    assert filtered["n_listed"] == 1
+    assert filtered["filters"] == {
+        "run": None,
+        "version": None,
+        "channel": "xhs",
+        "brief": "sunscreen-xhs",
+        "template": "prompt-template-v1",
+        "backend": "mock",
+    }
+    assert filtered["by_brief"] == [{"brief_id": "sunscreen-xhs", "count": 1}]
+    assert filtered["by_template"] == [{"template_id": "prompt-template-v1", "count": 1}]
+    assert filtered["by_backend"] == [{"backend": "mock", "count": 1}]
+
+    missed = inventory_prompts(out, template="prompt-template-v1", backend="file-backend", brief="sunscreen-xhs")
+    assert missed["prompts"] == []
+    assert missed["n"] == 5
+    assert missed["n_listed"] == 0
+    assert missed["n_with_prompts"] == 4
+    assert missed["by_template"] == []
+    assert missed["by_backend"] == []
+    assert inventory_prompts(out, brief="stored-coffee")["prompts"] == []
+    assert inventory_prompts(out, brief="not-the-index")["prompts"] == []
+    assert inventory_prompts(out, template="")["prompts"] == []
+    assert inventory_prompts(out, template=" prompt-template-v1")["prompts"] == []
+    assert [row["run_id"] for row in inventory_prompts(out, backend="")["prompts"]] == ["bare"]
+    assert [row["run_id"] for row in inventory_prompts(out, backend="index-backend")["prompts"]] == ["part"]
+    assert [row["run_id"] for row in inventory_prompts(out, template="hand-template")["prompts"]] == ["bare"]
+
+    for channel in ("xhs", "小红书", "xiaohongshu", " XHS "):
+        matched = inventory_prompts(out, channel=channel)
+        assert [row["run_id"] for row in matched["prompts"]] == ["aaa"]
+        assert matched["n_with_prompts"] == 4
+    unknown = inventory_prompts(out, channel="unknown")
+    assert [row["run_id"] for row in unknown["prompts"]] == ["bare"]
+    assert unknown["n"] == 5
+    assert unknown["n_with_prompts"] == 4
+
+    older = inventory_prompts(out, run_id="zzz", version="v1")
+    assert older["n"] == 1
+    assert older["n_with_prompts"] == 1
+    assert older["n_without_prompts"] == 0
+    assert older["skipped"] == []
+    assert older["prompts"][0]["version"] == "v1"
+    assert older["prompts"][0]["template_id"] == "prompt-template-v0"
+    assert older["prompts"][0]["system"] == "旧系统"
+    assert older["prompts"][0]["user"] == "旧用户"
+    assert older["prompts"][0]["backend"] == "old-backend"
+    assert older["prompts"][0]["model"] == "old-model"
+    assert older["prompts"][0]["angles"] == ["旧角度"]
+    assert older["prompts"][0]["channel"] == "douyin"
+    assert older["prompts"][0]["channel_label"] == "抖音"
+    assert older["prompts"][0]["brief_id"] == "coffee-wechat"
+    assert older["filters"]["version"] == "v1"
+    latest = inventory_prompts(out, run_id="zzz")
+    assert latest["prompts"][0]["version"] == "v2"
+    assert latest["prompts"][0]["user"] == "写一条\n不要新增"
+    assert "旧用户" not in json.dumps(latest["prompts"], ensure_ascii=False)
+    assert "根目录提示词" not in json.dumps(latest["prompts"], ensure_ascii=False)
+
+
+def test_inventory_prompts_missing_or_invalid_prompts_json(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_prompts_boundaries(monkeypatch)
+    out = tmp_path / "out"
+    _save(out, "missing", "sunscreen-xhs", [_version("v1", created_at="2024-01-01T00:00:00+00:00")])
+    _save(out, "broken", "sunscreen-xhs", [_version("v1", created_at="2024-01-02T00:00:00+00:00")])
+    broken = out / "runs" / "broken" / "versions" / "v1"
+    broken.mkdir(parents=True)
+    (broken / "prompts.json").write_text("{", encoding="utf-8")
+    _save(out, "array", "sunscreen-xhs", [_version("v1", created_at="2024-01-03T00:00:00+00:00")])
+    array = out / "runs" / "array" / "versions" / "v1"
+    array.mkdir(parents=True)
+    (array / "prompts.json").write_text("[]\n", encoding="utf-8")
+    _save(out, "nullish", "sunscreen-xhs", [_version("v1", created_at="2024-01-04T00:00:00+00:00")])
+    nullish = out / "runs" / "nullish" / "versions" / "v1"
+    nullish.mkdir(parents=True)
+    (nullish / "prompts.json").write_text("null\n", encoding="utf-8")
+    _save(out, "text", "sunscreen-xhs", [_version("v1", created_at="2024-01-05T00:00:00+00:00")])
+    text = out / "runs" / "text" / "versions" / "v1"
+    text.mkdir(parents=True)
+    (text / "prompts.json").write_text('"hello"\n', encoding="utf-8")
+    _save(out, "root-only", "coffee-wechat", [_version("v1", created_at="2024-01-06T00:00:00+00:00")])
+    _write(
+        out / "runs" / "root-only" / "prompts.json",
+        {"template_id": "root-template", "system": "只在根目录", "user": "根目录提示词", "angles": ["根角度"]},
+    )
+    _save(
+        out,
+        "blank",
+        "blank-brief",
+        [
+            _version(
+                "v1",
+                created_at="2024-01-07T00:00:00+00:00",
+                channel="douyin",
+                channel_label="抖音",
+                backend=None,
+                model=None,
+                system="INDEX SYSTEM SHOULD NOT APPEAR",
+                user="INDEX USER SHOULD NOT APPEAR",
+                template_id="index-template-should-not-appear",
+                angles=["index-angle"],
+            )
+        ],
+        channel="douyin",
+        channel_label="抖音",
+        backend="manifest-backend",
+        model="manifest-model",
+    )
+    _version_artifact(out, "blank", "v1", "prompts.json", {})
+    _version_artifact(
+        out,
+        "blank",
+        "v1",
+        "version.json",
+        {"backend": "version-json-should-not-win", "model": "version-json-model", "system": "VERSION JSON SYSTEM"},
+    )
+    _version_artifact(
+        out,
+        "blank",
+        "v1",
+        "drafts.json",
+        {"model": "drafts-model-should-not-win", "backend": "drafts-backend"},
+    )
+    _save(
+        out,
+        "floaty",
+        "float-brief",
+        [
+            _version(
+                "v1",
+                created_at="2024-01-08T00:00:00+00:00",
+                channel="wechat",
+                channel_label="微信公众号",
+                backend=None,
+            )
+        ],
+        channel="wechat",
+        channel_label="微信公众号",
+    )
+    _version_artifact(
+        out,
+        "floaty",
+        "v1",
+        "prompts.json",
+        {
+            "template_id": 1.5,
+            "system": "浮点系统",
+            "user": None,
+            "angles": ["一条", 2, None],
+            "backend": ["mock"],
+        },
+    )
+
+    payload = inventory_prompts(out)
+    assert payload["n"] == 8
+    assert payload["n_with_prompts"] == 2
+    assert payload["n_without_prompts"] == 6
+    assert payload["n_listed"] == 2
+    assert [row["run_id"] for row in payload["prompts"]] == ["blank", "floaty"]
+    blank = payload["prompts"][0]
+    assert blank["brief_id"] == "blank-brief"
+    assert blank["template_id"] is None
+    assert blank["system"] is None
+    assert blank["user"] is None
+    assert blank["angles"] == []
+    assert blank["n_angles"] == 0
+    assert blank["n_system_chars"] is None
+    assert blank["n_user_chars"] is None
+    assert blank["backend"] == "manifest-backend"
+    assert blank["model"] == "manifest-model"
+    assert blank["channel"] == "douyin"
+    floaty = payload["prompts"][1]
+    assert floaty["brief_id"] == "float-brief"
+    assert floaty["template_id"] is None
+    assert floaty["system"] == "浮点系统"
+    assert floaty["user"] is None
+    assert floaty["angles"] == ["一条"]
+    assert floaty["n_angles"] == 1
+    assert floaty["n_system_chars"] == len("浮点系统")
+    assert floaty["n_user_chars"] is None
+    assert floaty["backend"] is None
+    assert floaty["model"] is None
+    dumped = json.dumps(payload["prompts"], ensure_ascii=False)
+    for absent in (
+        "只在根目录",
+        "根目录提示词",
+        "根角度",
+        "root-template",
+        "INDEX SYSTEM SHOULD NOT APPEAR",
+        "INDEX USER SHOULD NOT APPEAR",
+        "index-template-should-not-appear",
+        "index-angle",
+        "version-json-should-not-win",
+        "version-json-model",
+        "VERSION JSON SYSTEM",
+        "drafts-model-should-not-win",
+        "drafts-backend",
+        "hello",
+    ):
+        assert absent not in dumped
+    indexed = inventory_prompts(out, brief="float-brief")
+    assert [row["run_id"] for row in indexed["prompts"]] == ["floaty"]
+    assert inventory_prompts(out, brief=" ")["prompts"] == []
+    assert inventory_prompts(out, backend="manifest-backend")["n_listed"] == 1
+    assert inventory_prompts(out, backend="manifest-backend")["n_with_prompts"] == 2
+
+
+def test_inventory_prompts_channel_fallback_and_version_tie(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    _save(
+        out,
+        "from-manifest",
+        "fitness-douyin",
+        [_version("v1", created_at="2024-01-01T00:00:00+00:00")],
+        channel="douyin",
+        channel_label="抖音",
+    )
+    _version_artifact(
+        out,
+        "from-manifest",
+        "v1",
+        "prompts.json",
+        {"template_id": "prompt-template-v1", "system": "系统", "user": "用户", "angles": ["痛点切入"]},
+    )
+    _save(
+        out,
+        "tie",
+        "sunscreen-xhs",
+        [
+            _version(
+                "v2",
+                created_at="2024-02-01T00:00:00+00:00",
+                channel="wechat",
+                channel_label="微信公众号",
+            ),
+            _version(
+                "v2",
+                created_at="2024-03-01T00:00:00+00:00",
+                channel="xiaohongshu",
+                channel_label="小红书",
+            ),
+        ],
+        channel="wechat",
+        channel_label="微信公众号",
+    )
+    _version_artifact(
+        out,
+        "tie",
+        "v2",
+        "prompts.json",
+        {"template_id": "prompt-template-v1", "system": "防晒系统", "user": "防晒用户", "backend": "mock"},
+    )
+    fallback = inventory_prompts(out, run_id="from-manifest")
+    assert fallback["prompts"][0]["channel"] == "douyin"
+    assert fallback["prompts"][0]["channel_label"] == "抖音"
+    assert inventory_prompts(out, channel="抖音")["n_listed"] == 1
+    assert inventory_prompts(out, channel="unknown", run_id="from-manifest")["prompts"] == []
+
+    tied = inventory_prompts(out, run_id="tie")
+    assert tied["prompts"][0]["channel"] == "xiaohongshu"
+    assert tied["prompts"][0]["channel_label"] == "小红书"
+    assert tied["prompts"][0]["version"] == "v2"
+    assert tied["prompts"][0]["backend"] == "mock"
+    scanned = inventory_prompts(out)
+    tie_rows = [row for row in scanned["prompts"] if row["run_id"] == "tie"]
+    assert tie_rows[0]["channel"] == "xiaohongshu"
+    assert tie_rows[0]["channel_label"] == "小红书"
+
+
+def test_inventory_prompts_named_run_errors(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    _save(out, "sun", "sunscreen-xhs", [_version("v1", created_at="2024-01-01T00:00:00+00:00")])
+    with pytest.raises(MCWError, match="找不到运行"):
+        inventory_prompts(out, run_id="missing")
+    with pytest.raises(MCWError, match="版本索引里没有 v9"):
+        inventory_prompts(out, run_id="sun", version="v9")
+    with pytest.raises(MCWError, match="版本号不合法"):
+        inventory_prompts(out, run_id="sun", version="latest")
+    with pytest.raises(MCWError, match="--version 需要同时提供 run id"):
+        inventory_prompts(out, version="v1")
+    payload = inventory_prompts(out, run_id="sun")
+    assert payload["n"] == 1
+    assert payload["n_with_prompts"] == 0
+    assert payload["n_without_prompts"] == 1
+    assert payload["prompts"] == []
+    assert payload["skipped"] == []
+    assert payload["kind"] == "stored_prompts"
+    assert payload["note"] == PROMPTS_INVENTORY_NOTE
+    assert payload["not_business_conversion"] is True
+
+
+def test_inventory_prompts_continue_run_reads_stored_revision_note(
+    briefs_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcw.llm.mock import MockGenerator
+    from mcw.pipeline import run_pipeline
+    from mcw.schema import brief_fingerprint, load_brief
+    from mcw.store import persist_run, prepare_version
+
+    path = briefs_dir / "sunscreen-xhs.yaml"
+    brief = load_brief(path)
+    out = tmp_path / "out"
+    run_id = "sun"
+    comment = "保留声明，删掉多余修饰"
+    version = prepare_version(out, run_id, brief.id, brief_fingerprint(brief), continue_run=False)
+    first = run_pipeline(
+        brief,
+        run_id=run_id,
+        version=version,
+        generator=MockGenerator(),
+        created_at="2026-11-08T00:00:00+00:00",
+        reviewer=None,
+        comment="初稿",
+        approval_path=None,
+        variants=2,
+        brief_path=str(path),
+    )
+    persist_run(out, first)
+    second_version = prepare_version(out, run_id, brief.id, brief_fingerprint(brief), continue_run=True)
+    assert second_version == "v2"
+    second = run_pipeline(
+        brief,
+        run_id=run_id,
+        version=second_version,
+        generator=MockGenerator(),
+        created_at="2026-11-08T01:00:00+00:00",
+        reviewer="林可",
+        comment=comment,
+        approval_path=None,
+        variants=2,
+        brief_path=str(path),
+    )
+    persist_run(out, second)
+    v1_path = out / "runs" / run_id / "versions" / "v1" / "prompts.json"
+    v2_path = out / "runs" / run_id / "versions" / "v2" / "prompts.json"
+    root_path = out / "runs" / run_id / "prompts.json"
+    v1_prompts = json.loads(v1_path.read_text(encoding="utf-8"))
+    v2_prompts = json.loads(v2_path.read_text(encoding="utf-8"))
+    assert comment not in v1_prompts["user"]
+    assert "审阅意见" not in v1_prompts["user"]
+    assert comment in v2_prompts["user"]
+    assert f"审阅意见（只调整表达，不能新增事实）：{comment}" in v2_prompts["user"]
+    assert v2_prompts["user"] != v1_prompts["user"]
+    assert v2_prompts["system"] == v1_prompts["system"]
+    assert v2_prompts["template_id"] == v1_prompts["template_id"]
+    assert v2_prompts["backend"] == "mock"
+
+    _patch_prompts_boundaries(monkeypatch)
+    before = _tree(out)
+    payload = inventory_prompts(out)
+    assert _tree(out) == before
+    assert payload["n"] == 1
+    assert payload["n_with_prompts"] == 1
+    assert payload["n_without_prompts"] == 0
+    assert payload["n_listed"] == 1
+    row = payload["prompts"][0]
+    assert row["run_id"] == run_id
+    assert row["version"] == "v2"
+    assert row["brief_id"] == "sunscreen-xhs"
+    assert row["channel"] == "xiaohongshu"
+    assert row["template_id"] == v2_prompts["template_id"]
+    assert row["backend"] == "mock"
+    assert row["model"] is None
+    assert row["system"] == v2_prompts["system"]
+    assert row["user"] == v2_prompts["user"]
+    assert row["user"] != v1_prompts["user"]
+    assert comment in row["user"]
+    assert row["angles"] == v2_prompts["angles"]
+    assert row["n_angles"] == len(v2_prompts["angles"])
+    assert row["n_system_chars"] == len(v2_prompts["system"])
+    assert row["n_user_chars"] == len(v2_prompts["user"])
+    older = inventory_prompts(out, run_id=run_id, version="v1")
+    assert older["prompts"][0]["user"] == v1_prompts["user"]
+    assert comment not in older["prompts"][0]["user"]
+    assert older["prompts"][0]["version"] == "v1"
+
+    tampered = "ONLY-THE-STORED-SHEET\n" + comment
+    v2_prompts["user"] = tampered
+    v2_prompts["system"] = "STORED-SYSTEM-NOT-A-TEMPLATE"
+    v2_path.write_text(json.dumps(v2_prompts, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    again = inventory_prompts(out, run_id=run_id)
+    assert again["prompts"][0]["user"] == tampered
+    assert again["prompts"][0]["system"] == "STORED-SYSTEM-NOT-A-TEMPLATE"
+    assert again["prompts"][0]["n_user_chars"] == len(tampered)
+    assert again["prompts"][0]["user"] != json.loads(root_path.read_text(encoding="utf-8"))["user"]
+    assert "请基于下列事实清单" not in again["prompts"][0]["user"]
+    assert comment in again["prompts"][0]["user"]
+    still_v1 = inventory_prompts(out, run_id=run_id, version="v1")
+    assert still_v1["prompts"][0]["user"] == v1_prompts["user"]
+    assert tampered not in still_v1["prompts"][0]["user"]
