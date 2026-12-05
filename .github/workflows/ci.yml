@@ -45,6 +45,8 @@ jobs:
           python -m mcw scores --out .mcw --json > /tmp/mcw-scores.json
           python -m mcw approvals --out .mcw | tee /tmp/mcw-approvals.txt
           python -m mcw approvals --out .mcw --json > /tmp/mcw-approvals.json
+          python -m mcw prompts --out .mcw | tee /tmp/mcw-prompts.txt
+          python -m mcw prompts --out .mcw --json > /tmp/mcw-prompts.json
           python - <<'PY'
           import json
           from pathlib import Path
@@ -255,5 +257,46 @@ jobs:
           assert approval["decided_at"] == stored_approval["decided_at"]
           assert "overall" not in approval
           assert "text" not in approval
+          stored_prompts = json.loads((root / "versions" / "v2" / "prompts.json").read_text(encoding="utf-8"))
+          assert stored_prompts["backend"] == "mock"
+          assert stored_prompts["template_id"]
+          assert "保留声明，删掉多余修饰" in stored_prompts["user"]
+          prompts_text = Path("/tmp/mcw-prompts.txt").read_text(encoding="utf-8")
+          assert "ci-sunscreen" in prompts_text
+          assert "v2" in prompts_text
+          assert stored_prompts["template_id"] in prompts_text
+          assert "mock" in prompts_text
+          assert stored_prompts["system"] in prompts_text
+          assert stored_prompts["user"] in prompts_text
+          assert "保留声明，删掉多余修饰" in prompts_text
+          assert "prompts runs=" in prompts_text
+          assert "转化率" in prompts_text
+          assert "不是重新拼出来的模板" in prompts_text
+          prompts_payload = json.loads(Path("/tmp/mcw-prompts.json").read_text(encoding="utf-8"))
+          assert prompts_payload["kind"] == "stored_prompts"
+          assert prompts_payload["not_business_conversion"] is True
+          assert prompts_payload["n"] == 1
+          assert prompts_payload["n_with_prompts"] == 1
+          assert prompts_payload["n_without_prompts"] == 0
+          assert prompts_payload["n_listed"] == 1
+          assert "提示词" in prompts_payload["note"]
+          assert "转化率" in prompts_payload["note"]
+          assert "不是重新拼出来的模板" in prompts_payload["note"]
+          prompt_rows = prompts_payload["prompts"]
+          assert len(prompt_rows) == 1
+          prompt = prompt_rows[0]
+          assert prompt["run_id"] == "ci-sunscreen"
+          assert prompt["version"] == "v2"
+          assert prompt["brief_id"] == "sunscreen-xhs"
+          assert prompt["template_id"] == stored_prompts["template_id"]
+          assert prompt["backend"] == "mock"
+          assert prompt["model"] == stored_prompts["model"]
+          assert prompt["system"] == stored_prompts["system"]
+          assert prompt["user"] == stored_prompts["user"]
+          assert "保留声明，删掉多余修饰" in prompt["user"]
+          assert prompt["angles"] == [item for item in stored_prompts["angles"] if isinstance(item, str)]
+          assert prompt["n_angles"] == len(prompt["angles"])
+          assert prompt["n_system_chars"] == len(stored_prompts["system"])
+          assert prompt["n_user_chars"] == len(stored_prompts["user"])
           print("ci demo ok", len(drafts["drafts"]))
           PY

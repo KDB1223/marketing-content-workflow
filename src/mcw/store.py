@@ -30,6 +30,10 @@ APPROVALS_INVENTORY_NOTE = (
     "这些行来自已保存的人工确认，读的是版本索引和 approval.json。"
     "确认是审阅记录，不是发布闸门，也不是离线内容分或真实投放转化率，也不能代替 A/B 实验或业务结果。"
 )
+PROMPTS_INVENTORY_NOTE = (
+    "这些行来自已保存的 prompts.json，列出生成器当时记下的提示词。"
+    "它不是重新拼出来的模板，也不是离线内容分或真实投放转化率，也不能代替 A/B 实验或业务结果。"
+)
 
 LATEST_FILES = (
     "brief.json",
@@ -640,6 +644,152 @@ def inventory_approvals(
         "approvals": listed,
         "note": APPROVALS_INVENTORY_NOTE,
         "not_business_conversion": True,
+    }
+
+
+def inventory_prompts(
+    out: Path,
+    run_id: str | None = None,
+    version: str | None = None,
+    *,
+    channel: str | None = None,
+    brief: str | None = None,
+    template: str | None = None,
+    backend: str | None = None,
+) -> dict[str, Any]:
+    """Inventory stored generation prompts for the selected versions.
+
+    Reads manifest.json and versions.json first, using the same latest-version
+    rule as list_saved_runs. Then reads that version's prompts.json. One row
+    per loaded version, not per draft. A missing file, an unreadable file, or
+    a root that is not a JSON object keeps the source in the loaded set and
+    adds no row. A JSON object counts even when some fields are empty.
+    template_id, system, and user are copied only when they are strings.
+    backend and model prefer a string in prompts.json; a missing string is
+    filled from the version index, then the manifest, when those strings are
+    already stored. system, user, template_id, and angles are never filled
+    from the template module or from extracted facts. angles keeps only the
+    string items of a list, in file order; a missing or non-list field is an
+    empty list, and n_angles is that length. n_system_chars and n_user_chars
+    are the lengths of those stored strings, or null when the field is not a
+    string. Filters are exact and combined. template matches stored
+    template_id. backend matches the stored backend after that fallback.
+    channel matches a canonical id, the Chinese label, or CHANNEL_ALIASES.
+    An index without a channel is unknown and only matches that text. brief
+    matches the Brief id on the run index. Loaded-run counts are taken before
+    filters. n_listed and the breakdowns count only the remaining rows. This
+    does not call a model, call build_prompts() or prepare_generation(), load
+    a Brief file, re-run extract, recompute the rubric, re-run risk rules, or
+    write files. The rows are the prompts that were recorded, not a rebuilt
+    template and not a conversion rate.
+    """
+    if version is not None and run_id is None:
+        raise MCWError("--version 需要同时提供 run id")
+    if run_id is not None:
+        selected = [_draft_source(out, run_id, version)]
+        skipped: list[str] = []
+    else:
+        inventory = list_saved_runs(out)
+        selected = [_draft_source_from_row(out, row) for row in inventory["runs"]]
+        skipped = list(inventory["skipped"])
+    loaded: list[tuple[dict[str, Any], dict[str, Any] | None]] = []
+    for source in selected:
+        loaded.append((source, _read_stored_prompts(out, source)))
+    listed: list[dict[str, Any]] = []
+    for source, prompts in loaded:
+        if prompts is None:
+            continue
+        if not _finding_source_matches(source, channel=channel, brief=brief):
+            continue
+        if _prompt_row_matches(prompts, template=template, backend=backend):
+            listed.append(prompts)
+    n_with = sum(1 for _source, prompts in loaded if prompts is not None)
+    return {
+        "kind": "stored_prompts",
+        "n": len(loaded),
+        "n_with_prompts": n_with,
+        "n_without_prompts": len(loaded) - n_with,
+        "n_listed": len(listed),
+        "by_brief": _ranked_named_counts([_bucket_name(row.get("brief_id")) for row in listed], "brief_id"),
+        "by_channel": _ranked_named_counts([_bucket_name(row.get("channel")) for row in listed], "channel"),
+        "by_template": _ranked_named_counts(
+            [_bucket_name(row.get("template_id")) for row in listed],
+            "template_id",
+        ),
+        "by_backend": _ranked_named_counts([_bucket_name(row.get("backend")) for row in listed], "backend"),
+        "filters": {
+            "run": run_id,
+            "version": version,
+            "channel": channel,
+            "brief": brief,
+            "template": template,
+            "backend": backend,
+        },
+        "skipped": skipped,
+        "prompts": listed,
+        "note": PROMPTS_INVENTORY_NOTE,
+        "not_business_conversion": True,
+    }
+
+
+def _prompt_row_matches(
+    row: dict[str, Any],
+    *,
+    template: str | None,
+    backend: str | None,
+) -> bool:
+    if template is not None and row.get("template_id") != template:
+        return False
+    if backend is not None and row.get("backend") != backend:
+        return False
+    return True
+
+
+def _read_stored_prompts(out: Path, source: dict[str, Any]) -> dict[str, Any] | None:
+    record, manifest = _prompt_index(out, source)
+    prompts = _read_optional_json(
+        version_dir(out, str(source["run_id"]), str(source["version"])) / "prompts.json"
+    )
+    if prompts is None:
+        return None
+    return _stored_prompt_row(source, prompts, record, manifest)
+
+
+def _prompt_index(out: Path, source: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    history = load_history(out, str(source["run_id"]))
+    record = _record_for_version(history.get("versions"), str(source["version"]))
+    if not isinstance(record, dict):
+        record = {}
+    manifest = _read_optional_json(run_dir(out, str(source["run_id"])) / "manifest.json")
+    if not isinstance(manifest, dict):
+        manifest = {}
+    return record, manifest
+
+
+def _stored_prompt_row(
+    source: dict[str, Any],
+    prompts: dict[str, Any],
+    record: dict[str, Any],
+    manifest: dict[str, Any],
+) -> dict[str, Any]:
+    system = _finding_text(prompts.get("system"))
+    user = _finding_text(prompts.get("user"))
+    angles = _fact_string_list(prompts.get("angles"))
+    return {
+        "run_id": source["run_id"],
+        "brief_id": source["brief_id"],
+        "version": source["version"],
+        "channel": source["channel"],
+        "channel_label": source["channel_label"],
+        "template_id": _finding_text(prompts.get("template_id")),
+        "backend": _coalesce_text(prompts.get("backend"), record.get("backend"), manifest.get("backend")),
+        "model": _coalesce_text(prompts.get("model"), record.get("model"), manifest.get("model")),
+        "angles": angles,
+        "n_angles": len(angles),
+        "system": system,
+        "user": user,
+        "n_system_chars": None if system is None else len(system),
+        "n_user_chars": None if user is None else len(user),
     }
 
 
