@@ -1,4 +1,4 @@
-"""Command line: mcw run | score | compare | list-versions | list-runs | list-briefs | stats | failures | list-findings | list-drafts | show | facts | scores | approvals | prompts.
+"""Command line: mcw run | score | compare | list-versions | list-runs | list-briefs | stats | failures | list-findings | list-drafts | show | facts | scores | approvals | prompts | reports.
 
 ``mcw list-briefs`` inventories Brief files in a directory (default ``briefs/``).
 It validates each file with the existing schema loader. It does not call a
@@ -51,6 +51,11 @@ for that same selection. It reads saved artifacts only. It does not call a
 model, rebuild the template, load the Brief file, or re-run extract. The rows
 are the prompts that were recorded for the generator, not a rebuilt template
 and not a conversion rate.
+
+``mcw reports`` inventories the Markdown report stored as ``report.md`` for
+that same selection. It reads saved artifacts only. It does not call a model,
+call ``render_report()``, or rebuild the report from JSON artifacts. The rows
+are the stored Markdown, not a re-rendered report and not a conversion rate.
 """
 
 from __future__ import annotations
@@ -79,6 +84,7 @@ from mcw.store import (
     inventory_facts,
     inventory_failures,
     inventory_prompts,
+    inventory_reports,
     inventory_scores,
     inventory_findings,
     list_saved_runs,
@@ -280,6 +286,19 @@ def build_parser() -> argparse.ArgumentParser:
     prompts.add_argument("--out", default=".mcw")
     prompts.add_argument("--json", action="store_true", dest="as_json")
     prompts.set_defaults(handler=cmd_prompts)
+
+    reports_help = (
+        "列出已保存的 report.md 报告。"
+        "只读存档，不调用模型，不重新渲染报告，也不是转化率。"
+    )
+    reports = sub.add_parser("reports", help=reports_help, description=reports_help)
+    reports.add_argument("run", nargs="?", default=None, help="只看这一次运行；默认扫描全部")
+    reports.add_argument("--version", default=None, help="配合 run id，默认该运行的最新版")
+    reports.add_argument("--channel", default=None, help="按渠道 id、中文名或别名过滤")
+    reports.add_argument("--brief", dest="brief_id", default=None, help="按 Brief.id 精确过滤")
+    reports.add_argument("--out", default=".mcw")
+    reports.add_argument("--json", action="store_true", dest="as_json")
+    reports.set_defaults(handler=cmd_reports)
     return parser
 
 
@@ -764,10 +783,63 @@ def cmd_prompts(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_reports(args: argparse.Namespace) -> int:
+    payload = inventory_reports(
+        Path(args.out),
+        run_id=args.run,
+        version=args.version,
+        channel=args.channel,
+        brief=args.brief_id,
+    )
+    if args.as_json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    for name in payload["skipped"]:
+        print(f"跳过无效运行目录: {name}", file=sys.stderr)
+    if not payload["reports"]:
+        print("没有报告")
+    else:
+        for item in payload["reports"]:
+            _print_report_sheet(item)
+    print(
+        "reports runs={n} listed={listed} with_reports={with_reports} without_reports={without}".format(
+            n=payload["n"],
+            listed=payload["n_listed"],
+            with_reports=payload["n_with_reports"],
+            without=payload["n_without_reports"],
+        )
+    )
+    print("by_brief: " + _format_breakdown(payload["by_brief"], "brief_id"))
+    print("by_channel: " + _format_breakdown(payload["by_channel"], "channel"))
+    print("by_backend: " + _format_breakdown(payload["by_backend"], "backend"))
+    print(f"note: {payload['note']}")
+    return 0
+
+
 def _print_prompt_sheet(item: dict) -> None:
     print(_format_prompt_header(item))
     _print_labeled_stored_text("system", item.get("system"))
     _print_labeled_stored_text("user", item.get("user"))
+
+
+def _print_report_sheet(item: dict) -> None:
+    print(_format_report_header(item))
+    _print_stored_text(item.get("text"))
+
+
+def _format_report_header(item: dict) -> str:
+    parts = [
+        _cell(item.get("run_id")),
+        _cell(item.get("brief_id")),
+        _cell(item.get("version")),
+        _cell(item.get("channel_label")),
+    ]
+    for key in ("backend", "model"):
+        value = item.get(key)
+        if isinstance(value, str) and value:
+            parts.append(value)
+    parts.append(f"chars {_count_cell(item.get('n_chars'))}")
+    return " | ".join(parts)
 
 
 def _format_prompt_header(item: dict) -> str:

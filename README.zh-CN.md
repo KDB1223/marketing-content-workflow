@@ -28,6 +28,7 @@ python3 -m mcw facts
 python3 -m mcw scores
 python3 -m mcw approvals
 python3 -m mcw prompts
+python3 -m mcw reports
 ```
 
 产物在 `.mcw/runs/demo-sunscreen/`。Mock 写出的小红书变体 A 是这样的：
@@ -107,6 +108,7 @@ flowchart LR
 | `mcw scores [run]` | 列出已保存的 scores.json 维度分，含未推荐稿，不重算 |
 | `mcw approvals [run]` | 列出已保存的人工确认记录，含 pending 存根；只读，不改写确认，不是发布闸门，也不是转化率 |
 | `mcw prompts [run]` | 列出已保存的 prompts.json 提示词；只读，不重新拼模板，也不是转化率 |
+| `mcw reports [run]` | 列出已保存的 report.md 报告；只读，不重新渲染，也不是转化率 |
 
 每个命令都可以加 `--json`。`--variants` 取 1 到 5。run id 只能是一段路径名。
 
@@ -131,6 +133,8 @@ flowchart LR
 `mcw approvals` 清点选中版本里已经保存的人工确认，包括 pending 存根。它只读版本索引和 `approval.json`，不会改写确认；记下一次决定仍是 `mcw run --approval` 的事。默认扫描每条运行的最新版本，选版规则和 `mcw list-runs` 相同（版本号最大；并列时保留更靠后的那条）。`mcw approvals <run> [--version v1]` 只读一个版本。它先读 `manifest.json` 和 `versions.json`，再读该版本的 `approval.json`。确认是版本级的，每个版本一行，不是每份草稿一行。`approval.json` 缺失、读不出来，或根节点不是对象时，这一行仍然保留，版本索引里已经是字符串的字段照实列出，其余留空。索引上的字符串优先，空字符串也算。`approval_reviewer`、`approval_comment`、`approved_draft_id` 优先于版本上的 reviewer、comment 和 draft id。`decided_at` 和确认来源优先用索引上已经记下的字符串，否则读 `approval.json`。pending 存根的 `source` 一般是 `stub`，审阅人 JSON 写进去时 `source` 是那个文件路径。pending 的 `decided_at` 通常是空的。`--status`、`--reviewer`、`--draft`、`--brief` 都是精确匹配。`--status` 按存下来的字符串匹配，不拒绝 pending、approved、rejected 以外的值。`--draft` 匹配 `approved_draft_id`。`--brief` 匹配索引上的 Brief id，和 `mcw list-drafts` 用的是同一个字段。`--channel` 接受规范渠道 id（`xiaohongshu`）、中文渠道名（`小红书`），或 `CHANNEL_ALIASES` 里的别名（例如 `xhs`）。旧索引没有渠道时是 `unknown`，只匹配 `unknown`。这些条件同时生效。没有命中时打印 `没有确认`，退出码仍是 0。存档是空的，或只剩无效目录时，也是这一行。无效运行目录记入 skipped，文本模式在 stderr 打印 `跳过无效运行目录`，命令仍退出 0。加载到的版本数在过滤之前就算好；`listed`、pending、approved、rejected、other、`by_brief`、`by_status`、`by_channel` 只统计过滤后剩下的行。状态缺失或不是这三个字符串时，不算进 pending、approved 或 rejected。它不调用模型，不改写确认，不重算量表，不重跑风险规则，不为了确认去读 Brief 文件，也不写文件。这些行是已保存的审阅记录，不是发布闸门，不是离线内容分，也不是投放转化率。
 
 `mcw prompts` 清点选中版本里已经保存的提示词，也就是生成器当时记下的 `prompts.json`。审阅人不用打开 JSON 也能核对系统提示词和用户提示词。默认扫描每条运行的最新版本，选版规则和 `mcw list-runs` 相同（版本号最大；并列时保留更靠后的那条）。`mcw prompts <run> [--version v1]` 只读一个版本。它先读 `manifest.json` 和 `versions.json`，再读该版本的 `prompts.json`。每个版本一行，不是每份草稿一行。文件缺失、读不出来，或根节点不是对象时，这次运行仍然算在加载数里，记为没有提示词，不会编一份。根节点是对象时就算有提示词，哪怕有些字段是空的。`template_id`、`system`、`user`、`backend`、`model` 只在值是字符串时原样抄下。`backend` 和 `model` 优先用 `prompts.json`；那里不是字符串时，才用版本索引里已经记下的字符串，再退到 `manifest.json`，都没有就留空。`system`、`user`、`template_id`、`angles` 不会用 `templates.py` 或事实清单补。`angles` 是列表时只保留其中的字符串，顺序跟文件一致；缺了或不是列表就是空列表，`n_angles` 是这份列表的长度。`n_system_chars` 和 `n_user_chars` 是已保存的 `system`、`user` 字符串的字符数；字段不是字符串时留空，空字符串计为 0。续写时如果审阅备注不是「初稿」，档案里的 `user` 会带上当时写下的审阅意见；这条命令打印的是那一份已保存的文本，不会按 v1 或模板重新拼。`--brief` 精确匹配索引上的 Brief id，和 `mcw facts` 用的是同一个字段。`--template` 精确匹配已保存的 `template_id`。`--backend` 精确匹配已保存的 `backend`。`--channel` 接受规范渠道 id（`xiaohongshu`）、中文渠道名（`小红书`），或 `CHANNEL_ALIASES` 里的别名（例如 `xhs`）。旧索引没有渠道时是 `unknown`，只匹配 `unknown`。这些条件同时生效。没有命中时打印 `没有提示词`，退出码仍是 0。加载到的版本里本来就没有可用提示词，或存档是空的、只剩无效目录时，也是这一行。无效运行目录记入 skipped，文本模式在 stderr 打印 `跳过无效运行目录`，命令仍退出 0。有提示词和没有提示词的运行数在过滤之前就算好；`listed`、`by_brief`、`by_channel`、`by_template`、`by_backend` 只统计过滤后剩下的行。它不调用模型，不调用 `build_prompts()` 或 `prepare_generation()`，不重新抽取，不重算量表，不重跑风险规则，不去读 Brief 文件，也不写文件。这些行是生成器当时记下的提示词，不是重新拼出来的模板，不是离线内容分，也不是投放转化率。
+
+`mcw reports` 清点选中版本里已经保存的 Markdown 报告，也就是当时写下的 `report.md`。审阅人不用打开文件也能读到这份报告。默认扫描每条运行的最新版本，选版规则和 `mcw list-runs` 相同（版本号最大；并列时保留更靠后的那条）。`mcw reports <run> [--version v1]` 只读一个版本。它先读 `manifest.json` 和 `versions.json`，再读该版本的 `report.md`。每个版本一行，不是每份草稿一行。文件缺失、读不出来，或路径不是普通文件时，这次运行仍然算在加载数里，记为没有报告，不会编一份，也不会调用 `render_report()`。能读到的 `report.md` 就算有报告，空文件也算。正文按 UTF-8 原样抄下，不删首尾空白，也不改写；文件末尾没有换行就保持没有。`n_chars` 是这份字符串的字符数，空文件是 0。它不解析 Markdown，不用 `scores.json`、`drafts.json`、`checklist.json` 或模板去补正文、分数、发现或确认。`backend` 和 `model` 只在版本索引或 `manifest.json` 里已经是字符串时抄下，索引优先，再退到 manifest，都没有就留空，不会从报告正文里现编。这一行不带离线总分。`--brief` 精确匹配索引上的 Brief id，和 `mcw facts` 用的是同一个字段。`--channel` 接受规范渠道 id（`xiaohongshu`）、中文渠道名（`小红书`），或 `CHANNEL_ALIASES` 里的别名（例如 `xhs`）。旧索引没有渠道时是 `unknown`，只匹配 `unknown`。这些条件同时生效。没有命中时打印 `没有报告`，退出码仍是 0。加载到的版本里本来就没有可用报告，或存档是空的、只剩无效目录时，也是这一行。无效运行目录记入 skipped，文本模式在 stderr 打印 `跳过无效运行目录`，命令仍退出 0。有报告和没有报告的运行数在过滤之前就算好；`listed`、`by_brief`、`by_channel`、`by_backend` 只统计过滤后剩下的行。它不调用模型，不调用 `render_report()`，不重新抽取，不重算量表，不重跑风险规则，不去读 Brief 文件，也不写文件。这些行是已保存的 Markdown 报告，不是重新渲染出来的报告，不是离线内容分重算，也不是投放转化率。
 
 ## 五则中文 Brief
 
@@ -179,6 +183,6 @@ python3 -m pip install -e ".[dev]"
 pytest -q
 ```
 
-GitHub Actions 在 Python 3.11 和 3.12 上跑 pytest，再跑一遍 `mcw run --mock`、`mcw score --fixtures`、`mcw list-versions`、`mcw compare`、`mcw list-briefs`、`mcw list-runs`、`mcw stats`、`mcw failures`、`mcw list-findings`、`mcw list-drafts`、`mcw show`、`mcw facts`、`mcw scores`、`mcw approvals` 和 `mcw prompts`。贡献方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+GitHub Actions 在 Python 3.11 和 3.12 上跑 pytest，再跑一遍 `mcw run --mock`、`mcw score --fixtures`、`mcw list-versions`、`mcw compare`、`mcw list-briefs`、`mcw list-runs`、`mcw stats`、`mcw failures`、`mcw list-findings`、`mcw list-drafts`、`mcw show`、`mcw facts`、`mcw scores`、`mcw approvals`、`mcw prompts` 和 `mcw reports`。贡献方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 [MIT](LICENSE)

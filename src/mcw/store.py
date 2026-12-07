@@ -34,6 +34,10 @@ PROMPTS_INVENTORY_NOTE = (
     "这些行来自已保存的 prompts.json，列出生成器当时记下的提示词。"
     "它不是重新拼出来的模板，也不是离线内容分或真实投放转化率，也不能代替 A/B 实验或业务结果。"
 )
+REPORTS_INVENTORY_NOTE = (
+    "这些行来自已保存的 report.md，列出当时写下的 Markdown 报告。"
+    "它不是重新渲染出来的报告，也不是离线内容分或真实投放转化率，也不能代替 A/B 实验或业务结果。"
+)
 
 LATEST_FILES = (
     "brief.json",
@@ -729,6 +733,106 @@ def inventory_prompts(
         "prompts": listed,
         "note": PROMPTS_INVENTORY_NOTE,
         "not_business_conversion": True,
+    }
+
+
+def inventory_reports(
+    out: Path,
+    run_id: str | None = None,
+    version: str | None = None,
+    *,
+    channel: str | None = None,
+    brief: str | None = None,
+) -> dict[str, Any]:
+    """Inventory the Markdown report stored for the selected versions.
+
+    Reads manifest.json and versions.json first, using the same latest-version
+    rule as list_saved_runs. Then reads that version's report.md. One row per
+    loaded version that has a usable stored report, not per draft. A missing
+    file, an unreadable file, or a path that is not a regular file keeps the
+    source in the loaded set and adds no row. A readable file counts even
+    when the text is empty. The UTF-8 text is copied as stored and is not
+    stripped or rewritten. n_chars is the character length of that string.
+    backend and model come from a string on the version index, then the
+    manifest, and stay null when neither source has a string. The Markdown is
+    not parsed, and scores, findings, and approval are not filled from other
+    artifacts or from render_report(). Filters are exact and combined.
+    channel matches a canonical id, the Chinese label, or CHANNEL_ALIASES.
+    An index without a channel is unknown and only matches that text. brief
+    matches the Brief id on the run index. Loaded-run counts are taken before
+    filters. n_listed and the breakdowns count only the remaining rows. This
+    does not call a model, call render_report(), recompute the rubric, re-run
+    risk rules, load a Brief file, re-run extract, or write files. The rows
+    are the stored Markdown report, not a re-rendered report and not a
+    conversion rate.
+    """
+    if version is not None and run_id is None:
+        raise MCWError("--version 需要同时提供 run id")
+    if run_id is not None:
+        selected = [_draft_source(out, run_id, version)]
+        skipped: list[str] = []
+    else:
+        inventory = list_saved_runs(out)
+        selected = [_draft_source_from_row(out, row) for row in inventory["runs"]]
+        skipped = list(inventory["skipped"])
+    loaded: list[tuple[dict[str, Any], dict[str, Any] | None]] = []
+    for source in selected:
+        loaded.append((source, _read_stored_report(out, source)))
+    listed: list[dict[str, Any]] = []
+    for source, report in loaded:
+        if report is None:
+            continue
+        if _finding_source_matches(source, channel=channel, brief=brief):
+            listed.append(report)
+    n_with = sum(1 for _source, report in loaded if report is not None)
+    return {
+        "kind": "stored_reports",
+        "n": len(loaded),
+        "n_with_reports": n_with,
+        "n_without_reports": len(loaded) - n_with,
+        "n_listed": len(listed),
+        "by_brief": _ranked_named_counts([_bucket_name(row.get("brief_id")) for row in listed], "brief_id"),
+        "by_channel": _ranked_named_counts([_bucket_name(row.get("channel")) for row in listed], "channel"),
+        "by_backend": _ranked_named_counts([_bucket_name(row.get("backend")) for row in listed], "backend"),
+        "filters": {
+            "run": run_id,
+            "version": version,
+            "channel": channel,
+            "brief": brief,
+        },
+        "skipped": skipped,
+        "reports": listed,
+        "note": REPORTS_INVENTORY_NOTE,
+        "not_business_conversion": True,
+    }
+
+
+def _read_stored_report(out: Path, source: dict[str, Any]) -> dict[str, Any] | None:
+    record, manifest = _prompt_index(out, source)
+    text = _read_optional_text(
+        version_dir(out, str(source["run_id"]), str(source["version"])) / "report.md"
+    )
+    if text is None:
+        return None
+    return _stored_report_row(source, text, record, manifest)
+
+
+def _stored_report_row(
+    source: dict[str, Any],
+    text: str,
+    record: dict[str, Any],
+    manifest: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "run_id": source["run_id"],
+        "brief_id": source["brief_id"],
+        "version": source["version"],
+        "channel": source["channel"],
+        "channel_label": source["channel_label"],
+        "backend": _coalesce_text(record.get("backend"), manifest.get("backend")),
+        "model": _coalesce_text(record.get("model"), manifest.get("model")),
+        "n_chars": len(text),
+        "text": text,
     }
 
 
@@ -1889,6 +1993,21 @@ def _read_optional_json(path: Path) -> dict[str, Any] | None:
     if not isinstance(data, dict):
         return None
     return data
+
+
+def _read_optional_text(path: Path) -> str | None:
+    """Copy a stored text file, or None when it cannot be read as a file.
+
+    A missing path, a directory, or any other non-file is None. An unreadable
+    file or a file that is not valid UTF-8 is None. An empty file is an empty
+    string. The bytes are decoded as UTF-8 and are not stripped or rewritten.
+    """
+    if not path.is_file():
+        return None
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
 
 
 def _collect_dimensions(raw: object, buckets: dict[str, list[int | float]]) -> None:

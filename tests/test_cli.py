@@ -13,6 +13,7 @@ from mcw.store import (
     FACTS_INVENTORY_NOTE,
     FINDINGS_INVENTORY_NOTE,
     PROMPTS_INVENTORY_NOTE,
+    REPORTS_INVENTORY_NOTE,
 )
 
 
@@ -4983,6 +4984,635 @@ def test_prompts_help(capsys: pytest.CaptureFixture[str]) -> None:
     assert "prompts" in capsys.readouterr().out
 
 
+def test_reports_empty(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "empty"
+    code = main(["reports", "--out", str(out)])
+    assert code == 0
+    captured = capsys.readouterr()
+    assert "没有报告" in captured.out
+    assert "reports runs=0 listed=0 with_reports=0 without_reports=0" in captured.out
+    assert "by_brief: —" in captured.out
+    assert "by_channel: —" in captured.out
+    assert "by_backend: —" in captured.out
+    assert f"note: {REPORTS_INVENTORY_NOTE}" in captured.out
+    assert "不是重新渲染" in captured.out
+    assert "转化率" in captured.out
+    assert "```text" not in captured.out
+    assert captured.err == ""
+
+    code = main(["reports", "--out", str(out), "--json"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["reports"] == []
+    assert payload["skipped"] == []
+    assert payload["n"] == 0
+    assert payload["n_listed"] == 0
+    assert payload["n_with_reports"] == 0
+    assert payload["n_without_reports"] == 0
+    assert payload["kind"] == "stored_reports"
+    assert payload["note"] == REPORTS_INVENTORY_NOTE
+    assert payload["not_business_conversion"] is True
+    assert "report.md" in payload["note"]
+
+    junk_only = tmp_path / "junk-only"
+    (junk_only / "runs" / "nope").mkdir(parents=True)
+    code = main(["reports", "--out", str(junk_only)])
+    assert code == 0
+    captured = capsys.readouterr()
+    assert "没有报告" in captured.out
+    assert "nope" not in captured.out
+    assert "跳过无效运行目录: nope" in captured.err
+    assert "reports runs=0 listed=0 with_reports=0 without_reports=0" in captured.out
+    assert f"note: {REPORTS_INVENTORY_NOTE}" in captured.out
+
+
+def test_reports_text_json_and_filters(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("reports must not re-render, extract, score, or call a model")
+
+    out = tmp_path / "out"
+    zzz_body = "咖啡报告  \n没有换行结尾\noverall 999"
+    aaa_body = "# 小红书报告\n第二行\n"
+    bare_body = " 燕麦报告 "
+    _write_report_run(
+        out,
+        "zzz",
+        "coffee-wechat",
+        "2024-01-01T00:00:00+00:00",
+        "wechat",
+        "微信公众号",
+        zzz_body,
+        record_extra={"backend": "mock", "model": "fixture-model", "overall_score": 100},
+        manifest_extra={"backend": "not-the-index-backend", "model": "not-the-index-model"},
+    )
+    (out / "runs" / "zzz" / "report.md").write_text("根目录报告不该出现", encoding="utf-8")
+    zzz_version = out / "runs" / "zzz" / "versions" / "v1"
+    (zzz_version / "scores.json").write_text('{"note": "FROM-SCORES-JSON"}', encoding="utf-8")
+    (zzz_version / "drafts.json").write_text('{"text": "FROM-DRAFTS-JSON"}', encoding="utf-8")
+    (zzz_version / "checklist.json").write_text('{"message": "FROM-CHECKLIST-JSON"}', encoding="utf-8")
+    _write_report_run(
+        out,
+        "quiet",
+        "creditcard-official",
+        "2024-02-01T00:00:00+00:00",
+        "official_site",
+        "官网",
+        None,
+    )
+    quiet_version = out / "runs" / "quiet" / "versions" / "v1"
+    (quiet_version / "scores.json").write_text('{"note": "FROM-SCORES-JSON"}', encoding="utf-8")
+    (quiet_version / "drafts.json").write_text('{"text": "FROM-DRAFTS-JSON"}', encoding="utf-8")
+    (quiet_version / "checklist.json").write_text('{"message": "FROM-CHECKLIST-JSON"}', encoding="utf-8")
+    _write_report_run(
+        out,
+        "bad",
+        "bad-brief",
+        "2024-03-01T00:00:00+00:00",
+        "wechat",
+        "微信公众号",
+        None,
+        report_is_dir=True,
+    )
+    nested = out / "runs" / "bad" / "versions" / "v1" / "report.md" / "nested.md"
+    nested.write_text("NESTED-SHOULD-NOT-APPEAR", encoding="utf-8")
+    _write_report_run(
+        out,
+        "blank",
+        "fitness-douyin",
+        "2024-04-01T00:00:00+00:00",
+        "douyin",
+        "抖音",
+        "",
+        record_extra={"backend": None, "model": 3},
+        manifest_extra={"backend": "manifest-backend", "model": "manifest-model"},
+    )
+    _write_report_run(
+        out,
+        "aaa",
+        "sunscreen-xhs",
+        "2024-05-01T00:00:00+00:00",
+        "xiaohongshu",
+        "小红书",
+        aaa_body,
+        record_extra={"backend": "openai", "model": "gpt-test", "overall_score": 88},
+    )
+    _write_report_run(
+        out,
+        "bare",
+        "kidsnack-ecommerce",
+        "2024-06-01T00:00:00+00:00",
+        None,
+        None,
+        bare_body,
+        record_extra={"backend": "", "model": ""},
+        manifest_extra={"backend": "should-not-win", "model": "should-not-win-model"},
+    )
+    _write_report_run(
+        out,
+        "garbled",
+        "garbled-brief",
+        "2024-07-01T00:00:00+00:00",
+        "weibo",
+        "微博",
+        None,
+        raw_report=b"\xffFROM-BAD-BYTES",
+    )
+    (out / "runs" / "nope").mkdir(parents=True)
+    monkeypatch.setattr("mcw.store.render_report", fail)
+    monkeypatch.setattr("mcw.report.render_report", fail)
+    monkeypatch.setattr("mcw.cli.load_brief", fail)
+    monkeypatch.setattr("mcw.schema.load_brief", fail)
+    monkeypatch.setattr("mcw.cli.extract", fail)
+    monkeypatch.setattr("mcw.pipeline.extract", fail)
+    monkeypatch.setattr("mcw.cli.rescore_version", fail)
+    monkeypatch.setattr("mcw.store.score_text_card", fail)
+    monkeypatch.setattr("mcw.scoring.rubric.score_text", fail)
+    monkeypatch.setattr("mcw.risk.rules.run_rules", fail)
+    monkeypatch.setattr("urllib.request.urlopen", fail)
+    before = _snapshot(out)
+    code = main(["reports", "--out", str(out)])
+    assert code == 0
+    assert _snapshot(out) == before
+    captured = capsys.readouterr()
+    assert "跳过无效运行目录: nope" in captured.err
+    text = captured.out
+    lines = text.splitlines()
+    assert "没有报告" not in text
+    zzz = _header_index(lines, "coffee-wechat")
+    assert lines[zzz] == (
+        "zzz | coffee-wechat | v1 | 微信公众号 | mock | fixture-model | "
+        f"chars {len(zzz_body)}"
+    )
+    assert lines[zzz + 1 : zzz + 6] == [
+        "```text",
+        "咖啡报告  ",
+        "没有换行结尾",
+        "overall 999",
+        "```",
+    ]
+    blank = _header_index(lines, "fitness-douyin")
+    assert lines[blank] == (
+        "blank | fitness-douyin | v1 | 抖音 | manifest-backend | manifest-model | chars 0"
+    )
+    assert lines[blank + 1 : blank + 4] == ["```text", "", "```"]
+    aaa = _header_index(lines, "sunscreen-xhs")
+    assert lines[aaa] == (
+        "aaa | sunscreen-xhs | v1 | 小红书 | openai | gpt-test | "
+        f"chars {len(aaa_body)}"
+    )
+    assert lines[aaa + 1 : aaa + 5] == ["```text", "# 小红书报告", "第二行", "```"]
+    bare = _header_index(lines, "kidsnack-ecommerce")
+    assert lines[bare] == f"bare | kidsnack-ecommerce | v1 | unknown | chars {len(bare_body)}"
+    assert lines[bare + 1 : bare + 4] == ["```text", bare_body, "```"]
+    assert text.index("zzz |") < text.index("blank |") < text.index("aaa |") < text.index("bare |")
+    assert "quiet" not in text
+    assert "bad-brief" not in text
+    assert "bad |" not in text
+    assert "garbled" not in text
+    assert "根目录报告不该出现" not in text
+    assert "FROM-SCORES-JSON" not in text
+    assert "FROM-DRAFTS-JSON" not in text
+    assert "FROM-CHECKLIST-JSON" not in text
+    assert "NESTED-SHOULD-NOT-APPEAR" not in text
+    assert "FROM-BAD-BYTES" not in text
+    assert "not-the-index-backend" not in text
+    assert "not-the-index-model" not in text
+    assert "should-not-win" not in text
+    assert "reports runs=7 listed=4 with_reports=4 without_reports=3" in text
+    assert "by_brief: coffee-wechat 1, fitness-douyin 1, kidsnack-ecommerce 1, sunscreen-xhs 1" in text
+    assert "by_channel: douyin 1, unknown 1, wechat 1, xiaohongshu 1" in text
+    assert "by_backend: manifest-backend 1, mock 1, openai 1, unknown 1" in text
+    assert f"note: {REPORTS_INVENTORY_NOTE}" in text
+    assert "不是重新渲染" in text
+    assert "转化率" in text
+
+    code = main(["reports", "--out", str(out), "--json"])
+    assert code == 0
+    raw = capsys.readouterr()
+    assert raw.err == ""
+    payload = json.loads(raw.out)
+    assert payload["n"] == 7
+    assert payload["n_with_reports"] == 4
+    assert payload["n_without_reports"] == 3
+    assert payload["n_listed"] == 4
+    assert payload["skipped"] == ["nope"]
+    assert payload["not_business_conversion"] is True
+    assert payload["note"] == REPORTS_INVENTORY_NOTE
+    assert payload["kind"] == "stored_reports"
+    assert payload["filters"] == {"run": None, "version": None, "channel": None, "brief": None}
+    assert [row["run_id"] for row in payload["reports"]] == ["zzz", "blank", "aaa", "bare"]
+    first = payload["reports"][0]
+    assert first["brief_id"] == "coffee-wechat"
+    assert first["version"] == "v1"
+    assert first["channel"] == "wechat"
+    assert first["channel_label"] == "微信公众号"
+    assert first["backend"] == "mock"
+    assert first["model"] == "fixture-model"
+    assert first["text"] == zzz_body
+    assert first["n_chars"] == len(zzz_body)
+    assert not zzz_body.endswith("\n")
+    assert "overall" not in first
+    assert "overall_score" not in first
+    assert payload["reports"][1]["text"] == ""
+    assert payload["reports"][1]["n_chars"] == 0
+    assert payload["reports"][1]["backend"] == "manifest-backend"
+    assert payload["reports"][1]["model"] == "manifest-model"
+    assert "overall" not in payload["reports"][1]
+    assert payload["reports"][2]["text"] == aaa_body
+    assert payload["reports"][2]["n_chars"] == len(aaa_body)
+    assert aaa_body.endswith("\n")
+    assert payload["reports"][2]["backend"] == "openai"
+    assert payload["reports"][3]["text"] == bare_body
+    assert payload["reports"][3]["n_chars"] == len(bare_body)
+    assert payload["reports"][3]["channel"] == "unknown"
+    assert payload["reports"][3]["channel_label"] == "unknown"
+    assert payload["reports"][3]["backend"] == ""
+    assert payload["reports"][3]["model"] == ""
+    assert "根目录报告不该出现" not in json.dumps(payload["reports"], ensure_ascii=False)
+    assert "FROM-SCORES-JSON" not in json.dumps(payload, ensure_ascii=False)
+
+    code = main(
+        ["reports", "--channel", "xhs", "--brief", "sunscreen-xhs", "--out", str(out)]
+    )
+    assert code == 0
+    filtered = capsys.readouterr().out
+    assert "aaa | sunscreen-xhs | v1 | 小红书 | openai | gpt-test" in filtered
+    assert "# 小红书报告" in filtered
+    assert "zzz |" not in filtered
+    assert "blank |" not in filtered
+    assert "bare |" not in filtered
+    assert "reports runs=7 listed=1 with_reports=4 without_reports=3" in filtered
+
+    code = main(["reports", "--channel", "小红书", "--out", str(out), "--json"])
+    assert code == 0
+    label = json.loads(capsys.readouterr().out)
+    assert [row["run_id"] for row in label["reports"]] == ["aaa"]
+    assert label["n_with_reports"] == 4
+    assert label["n_listed"] == 1
+
+    code = main(["reports", "--channel", "xiaohongshu", "--brief", "sunscreen-xhs", "--out", str(out), "--json"])
+    assert code == 0
+    canonical = json.loads(capsys.readouterr().out)
+    assert [row["run_id"] for row in canonical["reports"]] == ["aaa"]
+    assert canonical["reports"][0]["text"] == aaa_body
+
+    code = main(["reports", "--brief", "sunscreen-xhs", "--channel", "wechat", "--out", str(out)])
+    assert code == 0
+    empty = capsys.readouterr().out
+    assert "没有报告" in empty
+    assert "reports runs=7 listed=0 with_reports=4 without_reports=3" in empty
+    assert "by_brief: —" in empty
+    assert "by_channel: —" in empty
+    assert "by_backend: —" in empty
+    assert REPORTS_INVENTORY_NOTE in empty
+
+    code = main(["reports", "--channel", "unknown", "--out", str(out), "--json"])
+    assert code == 0
+    unknown = json.loads(capsys.readouterr().out)
+    assert [row["run_id"] for row in unknown["reports"]] == ["bare"]
+    assert unknown["n_with_reports"] == 4
+    assert unknown["n_listed"] == 1
+    assert unknown["reports"][0]["channel"] == "unknown"
+    assert unknown["reports"][0]["text"] == bare_body
+
+    code = main(["reports", "--channel", "抖音", "--out", str(out), "--json"])
+    assert code == 0
+    douyin = json.loads(capsys.readouterr().out)
+    assert [row["run_id"] for row in douyin["reports"]] == ["blank"]
+    assert douyin["reports"][0]["text"] == ""
+    assert douyin["reports"][0]["n_chars"] == 0
+    assert douyin["n_with_reports"] == 4
+
+    code = main(["reports", "--brief", " sunscreen-xhs", "--out", str(out)])
+    assert code == 0
+    missed = capsys.readouterr().out
+    assert "没有报告" in missed
+    assert "reports runs=7 listed=0 with_reports=4 without_reports=3" in missed
+
+    code = main(["reports", "--channel", "not-a-channel", "--out", str(out)])
+    assert code == 0
+    assert "没有报告" in capsys.readouterr().out
+
+
+def test_reports_named_missing_run_exits_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "out"
+    _write_report_run(
+        out,
+        "sun",
+        "sunscreen-xhs",
+        "2024-01-01T00:00:00+00:00",
+        "xiaohongshu",
+        "小红书",
+        "# 已保存\n",
+    )
+    code = main(["reports", "missing-run", "--out", str(out)])
+    assert code == 2
+    assert "找不到运行" in capsys.readouterr().err
+
+    code = main(["reports", "sun", "--version", "v9", "--out", str(out)])
+    assert code == 2
+    assert "版本索引里没有 v9" in capsys.readouterr().err
+
+    code = main(["reports", "--version", "v1", "--out", str(out)])
+    assert code == 2
+    assert "--version 需要同时提供 run id" in capsys.readouterr().err
+
+    broken = out / "runs" / "broken"
+    broken.mkdir()
+    (broken / "manifest.json").write_text("{", encoding="utf-8")
+    (broken / "versions.json").write_text("{", encoding="utf-8")
+    code = main(["reports", "broken", "--out", str(out)])
+    assert code == 2
+    assert "无法读取" in capsys.readouterr().err
+
+
+def test_reports_selects_latest_version(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "out"
+    run = out / "runs" / "sun"
+    older = "旧报告正文"
+    newer = "新报告保留声明"
+    for version, body in (("v1", older), ("v2", newer)):
+        directory = run / "versions" / version
+        directory.mkdir(parents=True)
+        (directory / "report.md").write_text(body, encoding="utf-8")
+    (run / "report.md").write_text("根目录报告不该出现", encoding="utf-8")
+    _write_json(
+        run / "manifest.json",
+        {"run_id": "sun", "brief_id": "sunscreen-xhs", "channel": "xiaohongshu", "channel_label": "小红书"},
+    )
+    _write_json(
+        run / "versions.json",
+        {
+            "run_id": "sun",
+            "versions": [
+                {
+                    "version": "v1",
+                    "created_at": "2024-01-01T00:00:00+00:00",
+                    "channel": "wechat",
+                    "channel_label": "微信公众号",
+                    "backend": "old-backend",
+                    "model": "old-model",
+                },
+                {
+                    "version": "v2",
+                    "created_at": "2024-02-01T00:00:00+00:00",
+                    "channel": "xiaohongshu",
+                    "channel_label": "小红书",
+                    "backend": "index-backend",
+                    "model": "index-model",
+                },
+            ],
+        },
+    )
+    tie = out / "runs" / "tie"
+    (tie / "versions" / "v2").mkdir(parents=True)
+    (tie / "versions" / "v2" / "report.md").write_text("并列版本报告", encoding="utf-8")
+    _write_json(tie / "manifest.json", {"run_id": "tie", "brief_id": "coffee-wechat", "backend": "manifest-tie"})
+    _write_json(
+        tie / "versions.json",
+        {
+            "run_id": "tie",
+            "versions": [
+                {
+                    "version": "v2",
+                    "created_at": "2024-01-02T00:00:00+00:00",
+                    "channel": "wechat",
+                    "channel_label": "微信公众号",
+                    "backend": "first-backend",
+                },
+                {
+                    "version": "v2",
+                    "created_at": "2023-12-01T00:00:00+00:00",
+                    "channel": "douyin",
+                    "channel_label": "抖音",
+                    "backend": "later-backend",
+                    "model": "later-model",
+                },
+            ],
+        },
+    )
+    quiet = out / "runs" / "quiet"
+    quiet.mkdir(parents=True)
+    _write_json(quiet / "manifest.json", {"run_id": "quiet", "brief_id": "fitness-douyin"})
+    _write_json(
+        quiet / "versions.json",
+        {"run_id": "quiet", "versions": [{"version": "v1", "created_at": "2024-03-01T00:00:00+00:00"}]},
+    )
+
+    code = main(["reports", "--out", str(out)])
+    assert code == 0
+    text = capsys.readouterr().out
+    assert "tie | coffee-wechat | v2 | 抖音 | later-backend | later-model | chars 6" in text
+    assert "并列版本报告" in text
+    assert "first-backend" not in text
+    assert "微信公众号" not in text
+    assert (
+        f"sun | sunscreen-xhs | v2 | 小红书 | index-backend | index-model | chars {len(newer)}"
+    ) in text
+    assert newer in text
+    assert older not in text
+    assert "根目录报告不该出现" not in text
+    assert "old-backend" not in text
+    assert "reports runs=3 listed=2 with_reports=2 without_reports=1" in text
+
+    code = main(["reports", "sun", "--version", "v1", "--out", str(out), "--json"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["n"] == 1
+    assert payload["n_with_reports"] == 1
+    assert payload["n_listed"] == 1
+    assert payload["filters"]["run"] == "sun"
+    assert payload["filters"]["version"] == "v1"
+    row = payload["reports"][0]
+    assert row["version"] == "v1"
+    assert row["text"] == older
+    assert row["n_chars"] == len(older)
+    assert row["backend"] == "old-backend"
+    assert row["model"] == "old-model"
+    assert row["channel"] == "wechat"
+    assert row["channel_label"] == "微信公众号"
+    assert newer not in json.dumps(payload["reports"], ensure_ascii=False)
+    assert "根目录报告不该出现" not in json.dumps(payload["reports"], ensure_ascii=False)
+
+    code = main(["reports", "tie", "--out", str(out), "--json"])
+    assert code == 0
+    tied = json.loads(capsys.readouterr().out)
+    assert tied["reports"][0]["version"] == "v2"
+    assert tied["reports"][0]["text"] == "并列版本报告"
+    assert tied["reports"][0]["n_chars"] == len("并列版本报告")
+    assert tied["reports"][0]["channel"] == "douyin"
+    assert tied["reports"][0]["backend"] == "later-backend"
+    assert tied["reports"][0]["model"] == "later-model"
+    assert tied["reports"][0]["backend"] != "manifest-tie"
+
+
+def test_reports_continue_run_prints_stored_report(
+    briefs_dir: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("reports must not re-render, extract, score, or call a model")
+
+    out = tmp_path / "out"
+    comment = "保留声明，删掉多余修饰"
+    assert (
+        main(
+            [
+                "run",
+                str(briefs_dir / "sunscreen-xhs.yaml"),
+                "--mock",
+                "--run-id",
+                "demo-sunscreen",
+                "--out",
+                str(out),
+                "--comment",
+                "初稿",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert (
+        main(
+            [
+                "run",
+                str(briefs_dir / "sunscreen-xhs.yaml"),
+                "--mock",
+                "--continue-run",
+                "demo-sunscreen",
+                "--reviewer",
+                "林可",
+                "--comment",
+                comment,
+                "--out",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    root = out / "runs" / "demo-sunscreen"
+    v1_path = root / "versions" / "v1" / "report.md"
+    v2_path = root / "versions" / "v2" / "report.md"
+    root_path = root / "report.md"
+    v1_report = v1_path.read_text(encoding="utf-8")
+    v2_report = v2_path.read_text(encoding="utf-8")
+    assert v1_report != v2_report
+    assert "初稿" in v1_report
+    assert comment in v2_report
+    assert comment not in v1_report
+    assert v2_report == root_path.read_text(encoding="utf-8")
+    extract_module = importlib.import_module("mcw.stages.extract")
+    generate_module = importlib.import_module("mcw.stages.generate")
+    templates_module = importlib.import_module("mcw.prompts.templates")
+    monkeypatch.setattr(extract_module, "extract", fail)
+    monkeypatch.setattr(generate_module, "prepare_generation", fail)
+    monkeypatch.setattr(templates_module, "build_prompts", fail)
+    monkeypatch.setattr("mcw.pipeline.extract", fail)
+    monkeypatch.setattr("mcw.pipeline.prepare_generation", fail)
+    monkeypatch.setattr("mcw.store.render_report", fail)
+    monkeypatch.setattr("mcw.report.render_report", fail)
+    monkeypatch.setattr("mcw.cli.extract", fail)
+    monkeypatch.setattr("mcw.cli.load_brief", fail)
+    monkeypatch.setattr("mcw.schema.load_brief", fail)
+    monkeypatch.setattr("mcw.models.ExtractedFacts.from_dict", fail)
+    monkeypatch.setattr("mcw.cli.rescore_version", fail)
+    monkeypatch.setattr("mcw.store.score_text_card", fail)
+    monkeypatch.setattr("mcw.scoring.rubric.score_text", fail)
+    monkeypatch.setattr("mcw.risk.rules.run_rules", fail)
+    monkeypatch.setattr("urllib.request.urlopen", fail)
+    before = _snapshot(out)
+    code = main(["reports", "--out", str(out)])
+    assert code == 0
+    assert _snapshot(out) == before
+    captured = capsys.readouterr()
+    text = captured.out
+    assert captured.err == ""
+    assert "没有报告" not in text
+    assert REPORTS_INVENTORY_NOTE in text
+    assert "不是重新渲染" in text
+    assert "转化率" in text
+    assert "reports runs=1 listed=1 with_reports=1 without_reports=0" in text
+    assert "demo-sunscreen | sunscreen-xhs | v2 | 小红书 | mock" in text
+    assert v2_report in text
+    assert v1_report not in text
+    assert comment in text
+    headers = [line for line in text.splitlines() if line.startswith("demo-sunscreen |")]
+    assert headers == [
+        f"demo-sunscreen | sunscreen-xhs | v2 | 小红书 | mock | chars {len(v2_report)}"
+    ]
+
+    code = main(["reports", "--out", str(out), "--json"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["kind"] == "stored_reports"
+    assert payload["not_business_conversion"] is True
+    assert payload["note"] == REPORTS_INVENTORY_NOTE
+    assert payload["n"] == 1
+    assert payload["n_listed"] == 1
+    assert payload["n_with_reports"] == 1
+    assert payload["n_without_reports"] == 0
+    row = payload["reports"][0]
+    assert row["run_id"] == "demo-sunscreen"
+    assert row["version"] == "v2"
+    assert row["brief_id"] == "sunscreen-xhs"
+    assert row["text"] == v2_report
+    assert row["n_chars"] == len(v2_report)
+    assert row["backend"] == "mock"
+    assert row["model"] is None
+    assert row["channel"] == "xiaohongshu"
+    assert "overall" not in row
+    assert row["text"] != v1_report
+
+    tampered = "ONLY-THE-STORED-REPORT"
+    v2_path.write_text(tampered, encoding="utf-8")
+    code = main(["reports", "demo-sunscreen", "--out", str(out), "--json"])
+    assert code == 0
+    tampered_payload = json.loads(capsys.readouterr().out)
+    stored = tampered_payload["reports"][0]
+    assert stored["version"] == "v2"
+    assert stored["text"] == tampered
+    assert stored["n_chars"] == len(tampered)
+    assert not tampered.endswith("\n")
+    assert v2_report not in stored["text"]
+    assert root_path.read_text(encoding="utf-8") == v2_report
+
+    code = main(["reports", "demo-sunscreen", "--version", "v1", "--out", str(out), "--json"])
+    assert code == 0
+    older = json.loads(capsys.readouterr().out)
+    assert older["reports"][0]["version"] == "v1"
+    assert older["reports"][0]["text"] == v1_report
+    assert older["reports"][0]["n_chars"] == len(v1_report)
+    assert comment not in older["reports"][0]["text"]
+    assert tampered not in older["reports"][0]["text"]
+
+
+def test_reports_help(capsys: pytest.CaptureFixture[str]) -> None:
+    code = main(["reports", "--help"])
+    assert code == 0
+    text = capsys.readouterr().out
+    assert "report.md" in text
+    assert "--out" in text
+    assert "--json" in text
+    assert "--version" in text
+    assert "--channel" in text
+    assert "--brief" in text
+    assert "只读" in text
+    assert "不调用模型" in text
+    assert "不重新渲染" in text
+    assert "不是转化率" in text
+
+    code = main(["--help"])
+    assert code == 0
+    assert "reports" in capsys.readouterr().out
+
+
 def _write_prompt_run(
     out: Path,
     run_id: str,
@@ -5022,3 +5652,48 @@ def _write_prompt_run(
         (version_dir / "prompts.json").write_text(raw_prompts, encoding="utf-8")
     elif prompts is not None:
         _write_json(version_dir / "prompts.json", prompts)
+
+
+def _write_report_run(
+    out: Path,
+    run_id: str,
+    brief_id: str,
+    created_at: str,
+    channel: str | None,
+    channel_label: str | None,
+    report: str | None,
+    *,
+    raw_report: bytes | None = None,
+    report_is_dir: bool = False,
+    record_extra: dict | None = None,
+    manifest_extra: dict | None = None,
+) -> None:
+    run = out / "runs" / run_id
+    version_dir = run / "versions" / "v1"
+    version_dir.mkdir(parents=True, exist_ok=True)
+    manifest: dict = {"run_id": run_id, "brief_id": brief_id}
+    record: dict = {
+        "version": "v1",
+        "created_at": created_at,
+        "approval_status": "pending",
+        "overall_score": 100,
+    }
+    if channel is not None:
+        manifest["channel"] = channel
+        record["channel"] = channel
+    if channel_label is not None:
+        manifest["channel_label"] = channel_label
+        record["channel_label"] = channel_label
+    if manifest_extra:
+        manifest.update(manifest_extra)
+    if record_extra:
+        record.update(record_extra)
+    _write_json(run / "manifest.json", manifest)
+    _write_json(run / "versions.json", {"run_id": run_id, "versions": [record]})
+    report_path = version_dir / "report.md"
+    if report_is_dir:
+        report_path.mkdir()
+    elif raw_report is not None:
+        report_path.write_bytes(raw_report)
+    elif report is not None:
+        report_path.write_text(report, encoding="utf-8")
