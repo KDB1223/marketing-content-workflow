@@ -47,6 +47,8 @@ jobs:
           python -m mcw approvals --out .mcw --json > /tmp/mcw-approvals.json
           python -m mcw prompts --out .mcw | tee /tmp/mcw-prompts.txt
           python -m mcw prompts --out .mcw --json > /tmp/mcw-prompts.json
+          python -m mcw reports --out .mcw | tee /tmp/mcw-reports.txt
+          python -m mcw reports --out .mcw --json > /tmp/mcw-reports.json
           python - <<'PY'
           import json
           from pathlib import Path
@@ -298,5 +300,41 @@ jobs:
           assert prompt["n_angles"] == len(prompt["angles"])
           assert prompt["n_system_chars"] == len(stored_prompts["system"])
           assert prompt["n_user_chars"] == len(stored_prompts["user"])
+          stored_report = (root / "versions" / "v2" / "report.md").read_text(encoding="utf-8")
+          v1_report = (root / "versions" / "v1" / "report.md").read_text(encoding="utf-8")
+          assert stored_report != v1_report
+          assert "保留声明，删掉多余修饰" in stored_report
+          assert stored_report.endswith("\n")
+          reports_text = Path("/tmp/mcw-reports.txt").read_text(encoding="utf-8")
+          assert "ci-sunscreen" in reports_text
+          assert "v2" in reports_text
+          assert stored_report in reports_text
+          assert v1_report not in reports_text
+          assert "reports runs=" in reports_text
+          assert "转化率" in reports_text
+          assert "不是重新渲染" in reports_text
+          reports_payload = json.loads(Path("/tmp/mcw-reports.json").read_text(encoding="utf-8"))
+          assert reports_payload["kind"] == "stored_reports"
+          assert reports_payload["not_business_conversion"] is True
+          assert reports_payload["n"] == 1
+          assert reports_payload["n_with_reports"] == 1
+          assert reports_payload["n_without_reports"] == 0
+          assert reports_payload["n_listed"] == 1
+          assert "report.md" in reports_payload["note"]
+          assert "转化率" in reports_payload["note"]
+          assert "不是重新渲染" in reports_payload["note"]
+          report_rows = reports_payload["reports"]
+          assert len(report_rows) == 1
+          report = report_rows[0]
+          assert report["run_id"] == "ci-sunscreen"
+          assert report["version"] == "v2"
+          assert report["brief_id"] == "sunscreen-xhs"
+          assert report["text"] == stored_report
+          assert report["text"] != v1_report
+          assert report["n_chars"] == len(stored_report)
+          assert report["backend"] == "mock"
+          assert report["model"] is None
+          assert "overall" not in report
+          assert "overall_score" not in report
           print("ci demo ok", len(drafts["drafts"]))
           PY
