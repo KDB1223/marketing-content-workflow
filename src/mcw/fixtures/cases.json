@@ -608,6 +608,84 @@
         "readability": 85,
         "overall": 98
       }
+    },
+    {
+      "id": "weibo-missing-hashtag",
+      "description": "卖点原句和声明都在，但没有 # 话题标签。",
+      "facts": {
+        "brief_id": "notebook-weibo",
+        "title": "线圈手账微博短帖",
+        "locale": "zh-CN",
+        "product_name": "青禾线圈手账",
+        "category": "文具",
+        "selling_points": [
+          "内页是 100 克道林纸，钢笔书写不洇",
+          "线圈可以 180 度平摊",
+          "封面内侧印有页码目录"
+        ],
+        "claims_allowed": [],
+        "disclaimers": [
+          "纸张克重以当批次包装标注为准。"
+        ],
+        "audience_segment": "想把日程写在纸上的上班族",
+        "pain_points": [
+          "活页本翻页容易散"
+        ],
+        "tone": "短句、具体、不喊口号",
+        "channel": "weibo",
+        "channel_label": "微博",
+        "channel_format": "post",
+        "max_chars": 280,
+        "required_elements": [
+          "正文",
+          "话题标签"
+        ],
+        "conversion_goal": "进入店铺查看内页实拍",
+        "cta": "点话题页查看内页实拍",
+        "must_include": [
+          "道林纸"
+        ],
+        "must_avoid": [
+          "最",
+          "第一"
+        ],
+        "forbidden_claims": [
+          "提高记忆力",
+          "治疗拖延"
+        ],
+        "regulatory_notes": [
+          "文具宣传不要写成学习效果承诺。"
+        ],
+        "fact_lines": [
+          "产品：青禾线圈手账",
+          "品类：文具",
+          "受众：想把日程写在纸上的上班族",
+          "语气：短句、具体、不喊口号",
+          "渠道：微博 / post / 上限 280 字",
+          "转化目标：进入店铺查看内页实拍",
+          "行动号召：点话题页查看内页实拍",
+          "卖点1：内页是 100 克道林纸，钢笔书写不洇",
+          "卖点2：线圈可以 180 度平摊",
+          "卖点3：封面内侧印有页码目录",
+          "痛点：活页本翻页容易散",
+          "声明：纸张克重以当批次包装标注为准。",
+          "必须出现：道林纸",
+          "禁止出现：最",
+          "禁止出现：第一",
+          "禁用宣称：提高记忆力",
+          "禁用宣称：治疗拖延",
+          "合规备注：文具宣传不要写成学习效果承诺。"
+        ],
+        "extractor": "deterministic-v1"
+      },
+      "draft": "活页本翻页容易散。\n\n内页是 100 克道林纸，钢笔书写不洇。线圈可以 180 度平摊。封面内侧印有页码目录。点话题页查看内页实拍。\n【声明】纸张克重以当批次包装标注为准。\n",
+      "expect": {
+        "selling_point_accuracy": 100,
+        "channel_fit": 85,
+        "compliance": 100,
+        "readability": 100,
+        "overall": 96
+      }
     }
   ]
 }

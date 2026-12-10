@@ -1,0 +1,35 @@
+id: notebook-weibo
+title: 线圈手账微博短帖
+locale: zh-CN
+product:
+  name: 青禾线圈手账
+  category: 文具
+  selling_points:
+    - 内页是 100 克道林纸，钢笔书写不洇
+    - 线圈可以 180 度平摊
+    - 封面内侧印有页码目录
+  disclaimers:
+    - 纸张克重以当批次包装标注为准。
+audience:
+  segment: 想把日程写在纸上的上班族
+  pain_points:
+    - 活页本翻页容易散
+  tone: 短句、具体、不喊口号
+channel:
+  name: 微博
+  format: post
+  max_chars: 280
+conversion:
+  goal: 进入店铺查看内页实拍
+  cta: 点话题页查看内页实拍
+constraints:
+  must_include:
+    - 道林纸
+  must_avoid:
+    - 最
+    - 第一
+  forbidden_claims:
+    - 提高记忆力
+    - 治疗拖延
+  regulatory_notes:
+    - 文具宣传不要写成学习效果承诺。

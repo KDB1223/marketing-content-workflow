@@ -72,7 +72,7 @@ flowchart LR
 
 ## 离线量表
 
-权重：卖点准确 0.35，渠道适配 0.25，合规 0.25，可读性 0.15。`mcw score --fixtures` 复放七篇冻结稿，分数如下。
+权重：卖点准确 0.35，渠道适配 0.25，合规 0.25，可读性 0.15。`mcw score --fixtures` 复放八篇冻结稿，分数如下。
 
 | 用例 | 卖点准确 | 渠道适配 | 合规 | 可读性 | 总分 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -83,6 +83,7 @@ flowchart LR
 | partial-selling-point | 33 | 100 | 100 | 100 | 77 |
 | missed-selling-points | 0 | 100 | 100 | 100 | 65 |
 | dense-sentence | 100 | 100 | 100 | 85 | 98 |
+| weibo-missing-hashtag | 100 | 85 | 100 | 100 | 96 |
 
 `absolute-claim` 因为「全网第一」在合规上扣 25 分。`official-slang` 因为官网出现「家人们」，渠道适配扣 20 分。两行都只描述文案和 Brief 的差距。公式、`第一位` 这类例外，以及清单规则和分数维度的分工，写在 [docs/lab-zh.md](docs/lab-zh.md)。
 
@@ -136,7 +137,7 @@ flowchart LR
 
 `mcw reports` 清点选中版本里已经保存的 Markdown 报告，也就是当时写下的 `report.md`。审阅人不用打开文件也能读到这份报告。默认扫描每条运行的最新版本，选版规则和 `mcw list-runs` 相同（版本号最大；并列时保留更靠后的那条）。`mcw reports <run> [--version v1]` 只读一个版本。它先读 `manifest.json` 和 `versions.json`，再读该版本的 `report.md`。每个版本一行，不是每份草稿一行。文件缺失、读不出来，或路径不是普通文件时，这次运行仍然算在加载数里，记为没有报告，不会编一份，也不会调用 `render_report()`。能读到的 `report.md` 就算有报告，空文件也算。正文按 UTF-8 原样抄下，不删首尾空白，也不改写；文件末尾没有换行就保持没有。`n_chars` 是这份字符串的字符数，空文件是 0。它不解析 Markdown，不用 `scores.json`、`drafts.json`、`checklist.json` 或模板去补正文、分数、发现或确认。`backend` 和 `model` 只在版本索引或 `manifest.json` 里已经是字符串时抄下，索引优先，再退到 manifest，都没有就留空，不会从报告正文里现编。这一行不带离线总分。`--brief` 精确匹配索引上的 Brief id，和 `mcw facts` 用的是同一个字段。`--channel` 接受规范渠道 id（`xiaohongshu`）、中文渠道名（`小红书`），或 `CHANNEL_ALIASES` 里的别名（例如 `xhs`）。旧索引没有渠道时是 `unknown`，只匹配 `unknown`。这些条件同时生效。没有命中时打印 `没有报告`，退出码仍是 0。加载到的版本里本来就没有可用报告，或存档是空的、只剩无效目录时，也是这一行。无效运行目录记入 skipped，文本模式在 stderr 打印 `跳过无效运行目录`，命令仍退出 0。有报告和没有报告的运行数在过滤之前就算好；`listed`、`by_brief`、`by_channel`、`by_backend` 只统计过滤后剩下的行。它不调用模型，不调用 `render_report()`，不重新抽取，不重算量表，不重跑风险规则，不去读 Brief 文件，也不写文件。这些行是已保存的 Markdown 报告，不是重新渲染出来的报告，不是离线内容分重算，也不是投放转化率。
 
-## 五则中文 Brief
+## 六则中文 Brief
 
 | 文件 | 渠道 | 这条 Brief 在管什么 |
 | --- | --- | --- |
@@ -145,6 +146,7 @@ flowchart LR
 | `briefs/fitness-douyin.yaml` | 抖音 | 短钩子，不承诺瘦 |
 | `briefs/creditcard-official.yaml` | 官网 | 权益以费率表和审批为准 |
 | `briefs/kidsnack-ecommerce.json` | 电商详情 | 年龄和过敏原；「配料表第一位」是原料顺序 |
+| `briefs/notebook-weibo.yaml` | 微博 | 短帖，不写成学习效果承诺 |
 
 字段是 `product`、`audience`、`channel`、`conversion`、`constraints`。`constraints` 里有 `must_include`、`must_avoid`、`forbidden_claims`、`regulatory_notes`。
 

@@ -10,7 +10,7 @@ from mcw.schema import BriefValidationError, brief_fingerprint, load_brief, pars
 
 def test_load_yaml_and_json_briefs(briefs_dir: Path) -> None:
     files = list(briefs_dir.glob("*.yaml")) + list(briefs_dir.glob("*.json"))
-    assert len(files) >= 5
+    assert len(files) >= 6
     ids = set()
     for path in files:
         brief = load_brief(path)
@@ -25,7 +25,15 @@ def test_load_yaml_and_json_briefs(briefs_dir: Path) -> None:
         "fitness-douyin",
         "creditcard-official",
         "kidsnack-ecommerce",
+        "notebook-weibo",
     }
+
+
+def test_weibo_brief_uses_default_elements(briefs_dir: Path) -> None:
+    brief = load_brief(briefs_dir / "notebook-weibo.yaml")
+    assert brief.channel == "weibo"
+    assert brief.channel_label == "微博"
+    assert brief.required_elements == ["正文", "话题标签"]
 
 
 def test_channel_alias_and_defaults() -> None:
