@@ -84,7 +84,7 @@ python3 -m mcw run briefs/sunscreen-xhs.yaml --mock --run-id lab-sunscreen
 python3 -m mcw score --fixtures
 ```
 
-七篇稿子冻在 `src/mcw/fixtures/cases.json`。命令把现算结果和 `expect` 逐项比较，不一致则退出码 1。这是 CI 里的可复现检查。
+八篇稿子冻在 `src/mcw/fixtures/cases.json`。命令把现算结果和 `expect` 逐项比较，不一致则退出码 1。这是 CI 里的可复现检查。
 
 当前记录：
 
@@ -97,6 +97,7 @@ python3 -m mcw score --fixtures
 | partial-selling-point | 33 | 100 | 100 | 100 | 77 |
 | missed-selling-points | 0 | 100 | 100 | 100 | 65 |
 | dense-sentence | 100 | 100 | 100 | 85 | 98 |
+| weibo-missing-hashtag | 100 | 85 | 100 | 100 | 96 |
 
 `partial-selling-point` 三条卖点只完整保留第一条，`round_half_up(100 / 3) = 33`。再乘权重 0.35，和其他满分维度一起得到 77。
 

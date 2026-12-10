@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from mcw.fixtures import score_cases
+from mcw.fixtures import load_cases, score_cases
+from mcw.models import ExtractedFacts
 from mcw.risk.rules import run_rules
 from mcw.scoring.rubric import score_readability, score_text, weighted_overall
 
@@ -25,7 +26,24 @@ def test_fixture_scores_match_recorded_values() -> None:
     assert by_id["partial-selling-point"]["overall"] == 77
     assert by_id["dense-sentence"]["readability"] == 85
     assert by_id["dense-sentence"]["overall"] == 98
+    weibo = by_id["weibo-missing-hashtag"]
+    assert weibo["selling_point_accuracy"] == 100
+    assert weibo["channel_fit"] == 85
+    assert weibo["compliance"] == 100
+    assert weibo["readability"] == 100
+    assert weibo["overall"] == 96
     assert all(row["note"].startswith("离线内容分") for row in rows)
+
+    case = next(item for item in load_cases() if item["id"] == "weibo-missing-hashtag")
+    assert case["facts"]["channel"] == "weibo"
+    assert "#" not in case["draft"]
+    findings = run_rules(case["draft"], ExtractedFacts.from_dict(case["facts"]))
+    missing = [item for item in findings if item.rule_id == "required_element"]
+    assert len(findings) == 1
+    assert len(missing) == 1
+    assert missing[0].severity == "medium"
+    assert missing[0].evidence == "话题标签"
+    assert missing[0].message == "缺少话题标签：文案中没有 #。"
 
 
 def test_score_is_reproducible(make_facts) -> None:

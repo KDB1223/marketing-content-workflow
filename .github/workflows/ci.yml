@@ -74,13 +74,14 @@ jobs:
               "fitness-douyin",
               "creditcard-official",
               "kidsnack-ecommerce",
+              "notebook-weibo",
           ):
               assert brief_id in briefs
-          for label in ("小红书", "微信公众号", "抖音", "官网", "电商详情"):
+          for label in ("小红书", "微信公众号", "抖音", "官网", "电商详情", "微博"):
               assert label in briefs
-          assert "briefs: 5" in briefs
+          assert "briefs: 6" in briefs
           brief_payload = json.loads(Path("/tmp/mcw-list-briefs.json").read_text(encoding="utf-8"))
-          assert brief_payload["brief_count"] == 5
+          assert brief_payload["brief_count"] == 6
           assert brief_payload["skipped"] == []
           assert {row["id"] for row in brief_payload["briefs"]} == {
               "sunscreen-xhs",
@@ -88,6 +89,7 @@ jobs:
               "fitness-douyin",
               "creditcard-official",
               "kidsnack-ecommerce",
+              "notebook-weibo",
           }
           stats = Path("/tmp/mcw-stats.txt").read_text(encoding="utf-8")
           manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))

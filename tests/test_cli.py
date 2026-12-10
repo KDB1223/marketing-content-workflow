@@ -1488,6 +1488,7 @@ _SHIPPED_IDS = [
     "creditcard-official",
     "fitness-douyin",
     "kidsnack-ecommerce",
+    "notebook-weibo",
     "sunscreen-xhs",
 ]
 
@@ -1496,6 +1497,7 @@ _SHIPPED_LABELS = {
     "creditcard-official": "官网",
     "fitness-douyin": "抖音",
     "kidsnack-ecommerce": "电商详情",
+    "notebook-weibo": "微博",
     "sunscreen-xhs": "小红书",
 }
 
@@ -1531,8 +1533,8 @@ def test_list_briefs_shipped(
     for brief_id, label in _SHIPPED_LABELS.items():
         assert brief_id in listing
         assert label in listing
-    assert "briefs: 5" in listing
-    assert "channels: 抖音 1, 电商详情 1, 官网 1, 微信公众号 1, 小红书 1" in listing
+    assert "briefs: 6" in listing
+    assert "channels: 抖音 1, 电商详情 1, 官网 1, 微信公众号 1, 微博 1, 小红书 1" in listing
     positions = [listing.index(brief_id) for brief_id in _SHIPPED_IDS]
     assert positions == sorted(positions)
     assert _snapshot(briefs_dir) == before
@@ -1548,7 +1550,7 @@ def test_list_briefs_shipped(
     assert "\\u5c0f" not in raw
     payload = json.loads(raw)
     assert payload["directory"] == "briefs"
-    assert payload["brief_count"] == 5
+    assert payload["brief_count"] == 6
     assert payload["skipped"] == []
     assert [row["id"] for row in payload["briefs"]] == _SHIPPED_IDS
     assert "note" not in payload
@@ -1594,6 +1596,7 @@ def test_list_briefs_shipped(
         ("ecommerce", "电商详情", 1),
         ("official_site", "官网", 1),
         ("wechat", "微信公众号", 1),
+        ("weibo", "微博", 1),
         ("xiaohongshu", "小红书", 1),
     ]
 
@@ -1610,7 +1613,13 @@ def test_list_briefs_filters(
         captured = capsys.readouterr()
         assert captured.err == ""
         assert "sunscreen-xhs | 夏季防晒乳小红书种草 | 小红书 |" in captured.out
-        for other in ("coffee-wechat", "fitness-douyin", "creditcard-official", "kidsnack-ecommerce"):
+        for other in (
+            "coffee-wechat",
+            "fitness-douyin",
+            "creditcard-official",
+            "kidsnack-ecommerce",
+            "notebook-weibo",
+        ):
             assert other not in captured.out
         assert "briefs: 1" in captured.out
         assert "channels: 小红书 1" in captured.out

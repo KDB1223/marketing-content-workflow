@@ -76,7 +76,7 @@ Re-running `mcw score --run <id>` recomputes the rubric from the saved draft. A 
 
 ## Offline rubric
 
-Weights: 卖点准确 0.35, 渠道适配 0.25, 合规 0.25, 可读性 0.15. `mcw score --fixtures` replays seven frozen drafts. The recorded totals are:
+Weights: 卖点准确 0.35, 渠道适配 0.25, 合规 0.25, 可读性 0.15. `mcw score --fixtures` replays eight frozen drafts. The recorded totals are:
 
 | Fixture | 卖点准确 | 渠道适配 | 合规 | 可读性 | Total |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -87,6 +87,7 @@ Weights: 卖点准确 0.35, 渠道适配 0.25, 合规 0.25, 可读性 0.15. `mcw
 | partial-selling-point | 33 | 100 | 100 | 100 | 77 |
 | missed-selling-points | 0 | 100 | 100 | 100 | 65 |
 | dense-sentence | 100 | 100 | 100 | 85 | 98 |
+| weibo-missing-hashtag | 100 | 85 | 100 | 100 | 96 |
 
 `absolute-claim` loses 25 compliance points for `全网第一`. `official-slang` loses 20 channel-fit points for `家人们` on an official page. Neither row is a prediction of clicks or approvals. The formula, exceptions (`第一位` is ingredient order, not a superlative), and the split between checklist rules and score dimensions are in [docs/lab-zh.md](docs/lab-zh.md).
 
@@ -142,7 +143,7 @@ Weights: 卖点准确 0.35, 渠道适配 0.25, 合规 0.25, 可读性 0.15. `mcw
 
 ## Briefs
 
-Five Chinese scenarios live in [`briefs/`](briefs/):
+Six Chinese scenarios live in [`briefs/`](briefs/):
 
 | File | Channel | Pressure |
 | --- | --- | --- |
@@ -151,6 +152,7 @@ Five Chinese scenarios live in [`briefs/`](briefs/):
 | `fitness-douyin.yaml` | 抖音 | Short hook, no weight-loss promise |
 | `creditcard-official.yaml` | 官网 | Fee table, approval is not guaranteed |
 | `kidsnack-ecommerce.json` | 电商详情 | Allergen line, `第一位` means first ingredient |
+| `notebook-weibo.yaml` | 微博 | Short post, no study-effect promise |
 
 The normalized fields are `product`, `audience`, `channel`, `conversion`, and `constraints` (`must_include`, `must_avoid`, `forbidden_claims`, `regulatory_notes`).
 
